@@ -89,6 +89,7 @@ import { LofiGenerator } from "./services/lofi-generator.js";
 import { NotificationManager } from "./services/notification-manager.js";
 import {
   StudyStatsManager,
+  formatLocalDateKey,
   PLANT_BOTANICAL_SPECIES,
   GARDEN_DIURNAL_PHASES,
   getGardenDiurnalPhase,
@@ -1056,10 +1057,7 @@ function renderTasks() {
 
 function renderStats() {
   const summary = studyStats.getExecutiveSummary();
-  const today = new Date().toISOString().split("T")[0];
-  const todayMinutes = studyStats.history
-    .filter((h) => h.date === today)
-    .reduce((sum, h) => sum + (h.durationMinutes || 0), 0);
+  const { todayMinutes } = studyStats.getDailyGoalProgress();
   const totalHarvest = Object.values(summary.harvestCounts).reduce((a, b) => a + b, 0);
 
   elements.streakBadge.textContent = `🔥 ${summary.streakDays} 天連續`;
@@ -4832,7 +4830,6 @@ let currentSoundscapeData = null;
 let currentBookmarkData = null;
 
 function renderPosterCard(theme = store.get().posterTheme || "midnight") {
-  const today = new Date().toISOString().split("T")[0];
   const nickname = store.get().nickname || "旅人";
 
   if (currentPosterMode === "bookmark" && currentBookmarkData) {
@@ -4906,9 +4903,9 @@ function renderPosterCard(theme = store.get().posterTheme || "midnight") {
       elements.posterModalSubtitle.textContent = "純前端 Retina 2x 高解析度繪製 · 免費下載或複製剪貼簿";
 
     const summary = studyStats.getExecutiveSummary();
-    const todayMinutes = studyStats.history
-      .filter((h) => h.date === today)
-      .reduce((sum, h) => sum + (h.durationMinutes || 0), 0);
+    const now = Date.now();
+    const today = formatLocalDateKey(now);
+    const { todayMinutes } = studyStats.getDailyGoalProgress(undefined, now);
     const currentPlant = store.get().plantType || "rose";
     const intention = store.get().focusIntention;
     const quote = intention ? `今日專注焦點：「${intention}」` : "每一分鐘的專注，都是給未來的禮物 ✨";

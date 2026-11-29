@@ -3,6 +3,36 @@
  */
 
 const STATS_KEY = "newworld_study_stats_v1";
+const HISTORY_VERSION = 2;
+const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const MS_PER_UTC_DAY = 24 * 60 * 60 * 1000;
+
+/** 取得本地日曆日 YYYY-MM-DD（避免 UTC 切片跨日偏差） */
+export function formatLocalDateKey(input = new Date()) {
+  const d = input instanceof Date ? input : new Date(input);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function addLocalDays(date, deltaDays) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + deltaDays);
+}
+
+function parseDateKeyToUtcMs(dateKey) {
+  const match = typeof dateKey === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey) : null;
+  if (!match) return Number.NaN;
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+}
+
+/** 計算兩個 YYYY-MM-DD 日曆日的整日差（不依賴本地毫秒算術） */
+export function diffCalendarDays(laterKey, earlierKey) {
+  const laterMs = parseDateKeyToUtcMs(laterKey);
+  const earlierMs = parseDateKeyToUtcMs(earlierKey);
+  if (!Number.isFinite(laterMs) || !Number.isFinite(earlierMs)) return Number.NaN;
+  return Math.round((laterMs - earlierMs) / MS_PER_UTC_DAY);
+}
 
 export class StudyStatsManager {
   constructor(storage = typeof localStorage !== "undefined" ? localStorage : null) {
@@ -14,16 +44,31 @@ export class StudyStatsManager {
     if (!this.storage) return [];
     try {
       const raw = this.storage.getItem(STATS_KEY);
-      return raw ? JSON.parse(raw) : [];
+      const saved = raw ? JSON.parse(raw) : null;
+      const isLegacy = Array.isArray(saved);
+      const entries = isLegacy ? saved : saved?.version === HISTORY_VERSION ? saved.history : null;
+      if (!Array.isArray(entries)) return [];
+
+      const history = entries.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry));
+      if (!isLegacy) return history;
+
+      const migrated = history.map((entry) => {
+        if (typeof entry.timestamp !== "string" || !UTC_TIMESTAMP.test(entry.timestamp)) return entry;
+        const timestamp = new Date(entry.timestamp);
+        if (!Number.isFinite(timestamp.getTime())) return entry;
+        return { ...entry, date: formatLocalDateKey(timestamp) };
+      });
+      this.saveHistory(migrated);
+      return migrated;
     } catch {
       return [];
     }
   }
 
-  saveHistory() {
+  saveHistory(history = this.history) {
     if (!this.storage) return;
     try {
-      this.storage.setItem(STATS_KEY, JSON.stringify(this.history));
+      this.storage.setItem(STATS_KEY, JSON.stringify({ version: HISTORY_VERSION, history }));
     } catch {}
   }
 
@@ -37,10 +82,11 @@ export class StudyStatsManager {
   }) {
     const validCategory = FOCUS_CATEGORIES[category] ? category : "dev";
     const validRatings = ["flow", "steady", "warmup"];
+    const nowDate = new Date();
     const entry = {
-      id: "session_" + Date.now(),
-      timestamp: new Date().toISOString(),
-      date: new Date().toISOString().split("T")[0],
+      id: "session_" + crypto.randomUUID(),
+      timestamp: nowDate.toISOString(),
+      date: formatLocalDateKey(nowDate),
       durationMinutes,
       plantHarvested,
       taskId,
@@ -73,10 +119,15 @@ export class StudyStatsManager {
     return entry;
   }
 
-  getTodaySessions(todayDate = new Date().toISOString().split("T")[0]) {
+  getTodaySessions(todayDate = formatLocalDateKey()) {
     return this.history
-      .filter((h) => h.date === todayDate)
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => item.date === todayDate)
+      .sort((a, b) => {
+        const diff = new Date(b.item.timestamp).getTime() - new Date(a.item.timestamp).getTime();
+        return diff !== 0 ? diff : b.idx - a.idx;
+      })
+      .map(({ item }) => item);
   }
 
   getFilteredSessions({
@@ -88,7 +139,7 @@ export class StudyStatsManager {
     now = Date.now(),
   } = {}) {
     const nowDate = new Date(now);
-    const todayStr = nowDate.toISOString().split("T")[0];
+    const todayStr = formatLocalDateKey(nowDate);
     const sevenDaysAgo = now - 7 * 86400000;
     const thirtyDaysAgo = now - 30 * 86400000;
     const cleanQuery = typeof query === "string" ? query.trim().toLowerCase() : "";
@@ -145,7 +196,11 @@ export class StudyStatsManager {
       return true;
     });
 
-    matched.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    const orderMap = new Map(this.history.map((item, idx) => [item, idx]));
+    matched.sort((a, b) => {
+      const diff = new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+      return diff !== 0 ? diff : (orderMap.get(b) ?? 0) - (orderMap.get(a) ?? 0);
+    });
 
     const totalMinutes = matched.reduce((sum, h) => sum + (h.durationMinutes || 0), 0);
     const flowCount = matched.filter((h) => h.rating === "flow").length;
@@ -187,16 +242,19 @@ export class StudyStatsManager {
     return this.history.reduce((sum, h) => sum + (h.durationMinutes || 0), 0);
   }
 
-  getCurrentStreakDays() {
+  getCurrentStreakDays(referenceDate = new Date()) {
     if (this.history.length === 0) return 0;
 
-    const uniqueDates = Array.from(new Set(this.history.map((h) => h.date)))
+    const uniqueDates = Array.from(
+      new Set(this.history.map((h) => h.date).filter((d) => Number.isFinite(parseDateKeyToUtcMs(d)))),
+    )
       .sort()
       .reverse();
     if (uniqueDates.length === 0) return 0;
 
-    const today = new Date().toISOString().split("T")[0];
-    const yesterday = new Date(Date.now() - 86400000).toISOString().split("T")[0];
+    const refDate = referenceDate instanceof Date ? referenceDate : new Date(referenceDate);
+    const today = formatLocalDateKey(refDate);
+    const yesterday = formatLocalDateKey(addLocalDays(refDate, -1));
 
     // If no session today or yesterday, streak is broken
     if (uniqueDates[0] !== today && uniqueDates[0] !== yesterday) {
@@ -204,15 +262,13 @@ export class StudyStatsManager {
     }
 
     let streak = 1;
-    let currentCheck = new Date(uniqueDates[0]);
+    let currentKey = uniqueDates[0];
 
     for (let i = 1; i < uniqueDates.length; i++) {
-      const prevDate = new Date(uniqueDates[i]);
-      const diffDays = Math.round((currentCheck - prevDate) / (1000 * 60 * 60 * 24));
-
-      if (diffDays === 1) {
+      const prevKey = uniqueDates[i];
+      if (diffCalendarDays(currentKey, prevKey) === 1) {
         streak++;
-        currentCheck = prevDate;
+        currentKey = prevKey;
       } else {
         break;
       }
@@ -310,8 +366,12 @@ export class StudyStatsManager {
     days = Math.max(7, Math.min(120, days));
     offset = Math.max(0, offset);
 
-    const baseTime = Date.now() - offset * 86400000;
-    const baseDate = new Date(baseTime);
+    const refInput =
+      typeof daysOrOptions === "object" && daysOrOptions !== null && daysOrOptions.referenceDate
+        ? daysOrOptions.referenceDate
+        : new Date();
+    const refDate = refInput instanceof Date ? refInput : new Date(refInput);
+    const baseDate = addLocalDays(refDate, -offset);
     const result = [];
     const dateMinutesMap = new Map();
 
@@ -322,8 +382,8 @@ export class StudyStatsManager {
     }
 
     for (let i = days - 1; i >= 0; i--) {
-      const d = new Date(baseDate.getTime() - i * 86400000);
-      const dateStr = d.toISOString().split("T")[0];
+      const d = addLocalDays(baseDate, -i);
+      const dateStr = formatLocalDateKey(d);
       const minutes = dateMinutesMap.get(dateStr) || 0;
       let level = 0;
       if (minutes > 0 && minutes <= 25) level = 1;
@@ -423,7 +483,7 @@ export class StudyStatsManager {
 
   exportMarkdownSummary(tasks = []) {
     const summary = this.getExecutiveSummary();
-    const today = new Date().toISOString().split("T")[0];
+    const today = formatLocalDateKey();
     const todayMinutes = this.history
       .filter((h) => h.date === today)
       .reduce((sum, h) => sum + (h.durationMinutes || 0), 0);
@@ -582,7 +642,7 @@ export class StudyStatsManager {
 
   getDailyGoalProgress(goalMinutes = 100, now = Date.now()) {
     const validGoal = Math.max(10, Math.min(720, Number(goalMinutes) || 100));
-    const todayStr = new Date(now).toISOString().split("T")[0];
+    const todayStr = formatLocalDateKey(new Date(now));
     const todaySessions = this.getTodaySessions(todayStr);
     const todayMinutes = todaySessions.reduce((sum, s) => sum + (s.durationMinutes || 0), 0);
     const percent = Math.min(100, Math.round((todayMinutes / validGoal) * 100));
