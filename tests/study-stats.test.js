@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   StudyStatsManager,
   FOCUS_CATEGORIES,
   GARDEN_DIURNAL_PHASES,
   getGardenDiurnalPhase,
+  formatLocalDateKey,
 } from "../src/services/study-stats.js";
 
 class MockStorage {
@@ -257,7 +258,7 @@ describe("StudyStatsManager Service", () => {
       {
         id: "s1",
         timestamp: new Date().toISOString(),
-        date: new Date().toISOString().split("T")[0],
+        date: formatLocalDateKey(new Date()),
         durationMinutes: 50,
         category: "dev",
         rating: "flow",
@@ -528,5 +529,135 @@ describe("StudyStatsManager Service", () => {
     expect(GARDEN_DIURNAL_PHASES.noon.name).toBe("正午天青");
     expect(GARDEN_DIURNAL_PHASES.dusk.name).toBe("薄暮夕照");
     expect(GARDEN_DIURNAL_PHASES.night.name).toBe("靜謐夜幕");
+  });
+
+  describe("local calendar date keys, DST transitions, and UUID session IDs", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("uses local calendar date consistently for early-morning sessions and generates unique UUID IDs", () => {
+      vi.useFakeTimers();
+      // 2026-11-27T16:30:00.000Z is 2026-11-28 00:30:00 in UTC+8
+      const fixedInstant = new Date("2026-11-27T16:30:00.000Z");
+      vi.setSystemTime(fixedInstant);
+
+      const expectedLocalDate = [
+        fixedInstant.getFullYear(),
+        String(fixedInstant.getMonth() + 1).padStart(2, "0"),
+        String(fixedInstant.getDate()).padStart(2, "0"),
+      ].join("-");
+
+      const s1 = stats.recordSession({ durationMinutes: 25, plantHarvested: "rose" });
+      const s2 = stats.recordSession({ durationMinutes: 30, plantHarvested: "tulip" });
+
+      expect(s1.date).toBe(expectedLocalDate);
+      expect(s2.date).toBe(expectedLocalDate);
+      expect(s1.id).toMatch(/^session_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      expect(s2.id).toMatch(/^session_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      expect(s1.id).not.toBe(s2.id);
+
+      const heatmap = stats.getHeatmapData(7);
+      expect(heatmap[heatmap.length - 1].date).toBe(expectedLocalDate);
+      expect(heatmap[heatmap.length - 1].minutes).toBe(55);
+      expect(stats.getTodaySessions()).toHaveLength(2);
+      expect(stats.getDailyGoalProgress(100, fixedInstant.getTime()).todayMinutes).toBe(55);
+      expect(stats.getCurrentStreakDays()).toBe(1);
+
+      // Deleting s2 at the exact same millisecond must remove only s2 (30m)
+      const removed = stats.deleteSession(s2.id);
+      expect(removed.id).toBe(s2.id);
+      expect(removed.durationMinutes).toBe(30);
+      expect(stats.history).toHaveLength(1);
+      expect(stats.history[0].id).toBe(s1.id);
+      expect(stats.history[0].durationMinutes).toBe(25);
+    });
+
+    it("migrates stored UTC date keys once and includes legacy minutes on the local day", () => {
+      vi.useFakeTimers();
+      const timestamp = "2026-11-27T16:30:00.000Z";
+      vi.setSystemTime(new Date(timestamp));
+      const date = new Date(timestamp);
+      const formatter = new Intl.DateTimeFormat("sv-SE");
+      const localDate = formatter.format(date);
+      date.setDate(date.getDate() - 1);
+      const previousDate = formatter.format(date);
+      const legacyEntry = { id: "session_legacy", timestamp, date: "2026-11-27", durationMinutes: 25 };
+      const write = vi.spyOn(mockStorage, "setItem");
+      mockStorage.setItem("newworld_study_stats_v1", JSON.stringify([legacyEntry]));
+      write.mockClear();
+
+      const migrated = new StudyStatsManager(mockStorage);
+      expect.soft(migrated.getTodaySessions()).toEqual([{ ...legacyEntry, date: localDate }]);
+      expect.soft(migrated.getDailyGoalProgress().todayMinutes).toBe(25);
+      expect.soft(migrated.getHeatmapData(7).slice(-2).map(({ date, minutes }) => [date, minutes])).toEqual([
+        [previousDate, 0],
+        [localDate, 25],
+      ]);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(new StudyStatsManager(mockStorage).history).toEqual(migrated.history);
+      expect(write).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps date-only records and normalizes timestamped records across the local year boundary", () => {
+      const timestamp = new Date(2027, 0, 1, 0, 30).toISOString();
+      mockStorage.setItem(
+        "newworld_study_stats_v1",
+        JSON.stringify([
+          null,
+          { id: "date-only", date: "2026-12-31", durationMinutes: 15 },
+          { id: "invalid-timestamp", timestamp: "unknown", date: "2026-12-31", durationMinutes: 5 },
+          { id: "new-year", timestamp, date: timestamp.slice(0, 10), durationMinutes: 10 },
+        ]),
+      );
+
+      expect(new StudyStatsManager(mockStorage).history).toMatchObject([
+        { id: "date-only", date: "2026-12-31" },
+        { id: "invalid-timestamp", date: "2026-12-31" },
+        { id: "new-year", date: "2027-01-01" },
+      ]);
+    });
+
+    it("computes consecutive streak days and heatmap windows accurately across spring and fall DST dates", () => {
+      vi.useFakeTimers();
+
+      // Spring-forward window (2026-03-08 is a 23h DST day in America/New_York)
+      vi.setSystemTime(new Date(2026, 2, 9, 0, 30, 0));
+      stats.history = [
+        { id: "d1", timestamp: new Date(2026, 2, 7, 10, 0).toISOString(), date: "2026-03-07", durationMinutes: 25 },
+        { id: "d2", timestamp: new Date(2026, 2, 8, 10, 0).toISOString(), date: "2026-03-08", durationMinutes: 25 },
+        { id: "d3", timestamp: new Date(2026, 2, 9, 0, 15).toISOString(), date: "2026-03-09", durationMinutes: 25 },
+      ];
+      expect(stats.getCurrentStreakDays()).toBe(3);
+      const springHeatmap = stats.getHeatmapData(7);
+      expect(springHeatmap.map((d) => d.date)).toEqual([
+        "2026-03-03",
+        "2026-03-04",
+        "2026-03-05",
+        "2026-03-06",
+        "2026-03-07",
+        "2026-03-08",
+        "2026-03-09",
+      ]);
+
+      // Fall-back window (2026-11-01 is a 25h DST day in America/New_York)
+      vi.setSystemTime(new Date(2026, 10, 2, 0, 30, 0));
+      stats.history = [
+        { id: "f1", timestamp: new Date(2026, 9, 31, 10, 0).toISOString(), date: "2026-10-31", durationMinutes: 25 },
+        { id: "f2", timestamp: new Date(2026, 10, 1, 10, 0).toISOString(), date: "2026-11-01", durationMinutes: 25 },
+        { id: "f3", timestamp: new Date(2026, 10, 2, 0, 15).toISOString(), date: "2026-11-02", durationMinutes: 25 },
+      ];
+      expect(stats.getCurrentStreakDays()).toBe(3);
+      const fallHeatmap = stats.getHeatmapData(7);
+      expect(fallHeatmap.map((d) => d.date)).toEqual([
+        "2026-10-27",
+        "2026-10-28",
+        "2026-10-29",
+        "2026-10-30",
+        "2026-10-31",
+        "2026-11-01",
+        "2026-11-02",
+      ]);
+    });
   });
 });

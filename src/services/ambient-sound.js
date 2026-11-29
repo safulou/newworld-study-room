@@ -2440,43 +2440,83 @@ export class AmbientSoundscapeManager {
   }
 }
 
+const SOUNDSCAPE_TRACK_UNIT = Symbol("soundscapeTrackUnit");
+
+function isPlainRecord(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function clampFiniteEq(value) {
+  return Math.max(-12, Math.min(12, Math.round(value * 10) / 10));
+}
+
+/**
+ * 將分享碼解碼後的 1–100 百分比音軌轉為 0–1 比例（避免 1% 誤判為 100%）
+ * @param {Object} tracks
+ * @returns {Object}
+ */
+export function soundscapeTracksToRatios(tracks) {
+  const normalized = {};
+  if (!isPlainRecord(tracks)) return normalized;
+  AMBIENT_SOUND_TYPES.forEach((type) => {
+    const val = tracks[type];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      const pct = Math.max(0, Math.min(100, Math.round(val)));
+      normalized[type] = Math.round(pct) / 100;
+    }
+  });
+  return normalized;
+}
+
 /**
  * Encode a soundscape preset ({ name, tracks, pans }) into a compact, URL-safe string
  * @param {Object} preset
  * @returns {string}
  */
 export function encodeSoundscapeCode(preset) {
-  if (!preset || typeof preset !== "object") return "";
-  const name = String(preset.name || "自訂音景").slice(0, 30);
+  if (!isPlainRecord(preset)) return "";
+  const rawName = typeof preset.name === "string" && preset.name.trim() ? preset.name : "自訂音景";
+  const name = rawName.slice(0, 30);
   const cleanTracks = {};
   const cleanPans = {};
 
-  if (preset.tracks && typeof preset.tracks === "object") {
+  if (isPlainRecord(preset.tracks)) {
+    const validEntries = [];
     AMBIENT_SOUND_TYPES.forEach((type) => {
-      const vol = Number(preset.tracks[type]);
-      if (Number.isFinite(vol) && vol > 0) {
-        cleanTracks[type] = Math.max(0, Math.min(100, Math.round(vol <= 1 ? vol * 100 : vol)));
+      const vol = preset.tracks[type];
+      if (typeof vol === "number" && Number.isFinite(vol) && vol > 0) {
+        validEntries.push([type, vol]);
+      }
+    });
+    const isPercentScale =
+      preset[SOUNDSCAPE_TRACK_UNIT] === "percent" ||
+      preset.trackUnit === "percent" ||
+      validEntries.some(([, vol]) => vol > 1);
+    validEntries.forEach(([type, vol]) => {
+      const pct = isPercentScale ? Math.round(vol) : Math.round(vol * 100);
+      if (pct > 0) {
+        cleanTracks[type] = Math.max(1, Math.min(100, pct));
       }
     });
   }
 
-  if (preset.pans && typeof preset.pans === "object") {
+  if (isPlainRecord(preset.pans)) {
     AMBIENT_SOUND_TYPES.forEach((type) => {
-      const pan = Number(preset.pans[type]);
-      if (Number.isFinite(pan) && Math.abs(pan) > 0.01) {
+      const pan = preset.pans[type];
+      if (typeof pan === "number" && Number.isFinite(pan) && Math.abs(pan) > 0.01) {
         cleanPans[type] = Math.max(-1, Math.min(1, Math.round(pan * 100) / 100));
       }
     });
   }
 
   const cleanCoordinates = {};
-  if (preset.coordinates && typeof preset.coordinates === "object") {
+  if (isPlainRecord(preset.coordinates)) {
     AMBIENT_SOUND_TYPES.forEach((type) => {
       const coord = preset.coordinates[type];
       if (coord && typeof coord === "object") {
-        const x = Number(Array.isArray(coord) ? coord[0] : coord.x);
-        const y = Number(Array.isArray(coord) ? coord[1] : coord.y);
-        if (Number.isFinite(x) && Number.isFinite(y)) {
+        const x = Array.isArray(coord) ? coord[0] : coord.x;
+        const y = Array.isArray(coord) ? coord[1] : coord.y;
+        if (typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)) {
           cleanCoordinates[type] = [
             Math.max(-1, Math.min(1, Math.round(x * 100) / 100)),
             Math.max(0, Math.min(1, Math.round(y * 100) / 100)),
@@ -2492,20 +2532,26 @@ export function encodeSoundscapeCode(preset) {
   if (Object.keys(cleanCoordinates).length > 0) {
     payload.cd = cleanCoordinates;
   }
-  if (preset.orbitingBreeze) {
+  if (preset.orbitingBreeze === true) {
     payload.ob = 1;
   }
-  if (preset.eq && typeof preset.eq === "object") {
+  if (isPlainRecord(preset.eq)) {
+    const bass = typeof preset.eq.bass === "number" && Number.isFinite(preset.eq.bass) ? preset.eq.bass : 0;
+    const mid = typeof preset.eq.mid === "number" && Number.isFinite(preset.eq.mid) ? preset.eq.mid : 0;
+    const treble = typeof preset.eq.treble === "number" && Number.isFinite(preset.eq.treble) ? preset.eq.treble : 0;
     payload.eq = {
-      b: Math.max(-12, Math.min(12, Math.round(Number(preset.eq.bass) || 0))),
-      m: Math.max(-12, Math.min(12, Math.round(Number(preset.eq.mid) || 0))),
-      t: Math.max(-12, Math.min(12, Math.round(Number(preset.eq.treble) || 0))),
+      b: clampFiniteEq(bass),
+      m: clampFiniteEq(mid),
+      t: clampFiniteEq(treble),
     };
   }
-  if (preset.reverb && typeof preset.reverb === "object") {
+  if (isPlainRecord(preset.reverb)) {
+    const wetVal = typeof preset.reverb.wet === "number" && Number.isFinite(preset.reverb.wet) ? preset.reverb.wet : 0;
+    const presetName =
+      typeof preset.reverb.preset === "string" && preset.reverb.preset ? preset.reverb.preset : "bypass";
     payload.rv = {
-      p: String(preset.reverb.preset || "bypass").slice(0, 16),
-      w: Math.max(0, Math.min(100, Math.round((Number(preset.reverb.wet) || 0) * 100))),
+      p: presetName.slice(0, 16),
+      w: Math.max(0, Math.min(100, Math.round(wetVal * 100))),
     };
   }
 
@@ -2536,73 +2582,97 @@ export function decodeSoundscapeCode(code) {
     }
     const jsonStr = new TextDecoder().decode(bytes);
     const parsed = JSON.parse(jsonStr);
-    if (!parsed || typeof parsed !== "object") return null;
+    if (!isPlainRecord(parsed)) return null;
 
-    const name = String(parsed.n || parsed.name || "分享音景")
-      .trim()
-      .slice(0, 30);
+    const rawName =
+      typeof parsed.n === "string" ? parsed.n : typeof parsed.name === "string" ? parsed.name : "分享音景";
+    const name = rawName.trim().slice(0, 30) || "分享音景";
     const tracks = {};
     const pans = {};
 
-    const rawTracks = parsed.t || parsed.tracks || {};
-    AMBIENT_SOUND_TYPES.forEach((type) => {
+    const rawTracks = parsed.t !== undefined ? parsed.t : parsed.tracks;
+    if (!isPlainRecord(rawTracks)) return null;
+    for (const type of AMBIENT_SOUND_TYPES) {
       if (rawTracks[type] !== undefined) {
-        const val = Number(rawTracks[type]);
-        if (Number.isFinite(val) && val > 0) {
-          tracks[type] = Math.max(0, Math.min(100, Math.round(val)));
+        const val = rawTracks[type];
+        if (typeof val !== "number" || !Number.isFinite(val)) return null;
+        if (val > 0) {
+          tracks[type] = Math.max(1, Math.min(100, Math.round(val)));
         }
       }
-    });
+    }
 
-    const rawPans = parsed.p || parsed.pans || {};
-    AMBIENT_SOUND_TYPES.forEach((type) => {
-      if (rawPans[type] !== undefined) {
-        const val = Number(rawPans[type]);
-        if (Number.isFinite(val)) {
+    const rawPans = parsed.p !== undefined ? parsed.p : parsed.pans;
+    if (rawPans !== undefined && rawPans !== null) {
+      if (!isPlainRecord(rawPans)) return null;
+      for (const type of AMBIENT_SOUND_TYPES) {
+        if (rawPans[type] !== undefined) {
+          const val = rawPans[type];
+          if (typeof val !== "number" || !Number.isFinite(val)) return null;
           pans[type] = Math.max(-1, Math.min(1, Math.round(val * 100) / 100));
         }
       }
-    });
+    }
 
     let eq = null;
-    const rawEq = parsed.eq || parsed.e;
-    if (rawEq && typeof rawEq === "object") {
-      eq = {
-        bass: Math.max(-12, Math.min(12, Math.round(Number(rawEq.b ?? rawEq.bass ?? 0)))),
-        mid: Math.max(-12, Math.min(12, Math.round(Number(rawEq.m ?? rawEq.mid ?? 0)))),
-        treble: Math.max(-12, Math.min(12, Math.round(Number(rawEq.t ?? rawEq.treble ?? 0)))),
+    const rawEq = parsed.eq !== undefined ? parsed.eq : parsed.e;
+    if (rawEq !== undefined && rawEq !== null) {
+      if (!isPlainRecord(rawEq)) return null;
+      const readEqBand = (shortKey, longKey) => {
+        const v = rawEq[shortKey] !== undefined ? rawEq[shortKey] : rawEq[longKey];
+        if (v === undefined) return 0;
+        if (typeof v !== "number" || !Number.isFinite(v)) return Number.NaN;
+        return clampFiniteEq(v);
       };
+      const bass = readEqBand("b", "bass");
+      const mid = readEqBand("m", "mid");
+      const treble = readEqBand("t", "treble");
+      if (!Number.isFinite(bass) || !Number.isFinite(mid) || !Number.isFinite(treble)) return null;
+      eq = { bass, mid, treble };
     }
 
     let reverb = null;
-    const rawRv = parsed.rv || parsed.reverb;
-    if (rawRv && typeof rawRv === "object") {
-      const p = String(rawRv.p ?? rawRv.preset ?? "bypass");
-      const w = Number(rawRv.w !== undefined ? rawRv.w / 100 : (rawRv.wet ?? 0));
+    const rawRv = parsed.rv !== undefined ? parsed.rv : parsed.reverb;
+    if (rawRv !== undefined && rawRv !== null) {
+      if (!isPlainRecord(rawRv)) return null;
+      const rawPreset = rawRv.p !== undefined ? rawRv.p : rawRv.preset;
+      if (rawPreset !== undefined && typeof rawPreset !== "string") return null;
+      const p = rawPreset ?? "bypass";
+      let wet = 0;
+      if (rawRv.w !== undefined) {
+        if (typeof rawRv.w !== "number" || !Number.isFinite(rawRv.w)) return null;
+        wet = rawRv.w / 100;
+      } else if (rawRv.wet !== undefined) {
+        if (typeof rawRv.wet !== "number" || !Number.isFinite(rawRv.wet)) return null;
+        wet = rawRv.wet;
+      }
       reverb = {
         preset: ["bypass", "cabin", "library", "cathedral"].includes(p) ? p : "custom",
-        wet: Math.max(0, Math.min(1, Math.round(w * 100) / 100)),
+        wet: Math.max(0, Math.min(1, Math.round(wet * 100) / 100)),
       };
     }
 
-    const orbitingBreeze = Boolean(parsed.ob || parsed.orbitingBreeze);
+    const orbitingBreeze = parsed.ob === 1 || parsed.ob === true || parsed.orbitingBreeze === true;
 
     const coordinates = {};
-    const rawCoords = parsed.cd || parsed.coordinates;
-    if (rawCoords && typeof rawCoords === "object") {
-      AMBIENT_SOUND_TYPES.forEach((type) => {
-        const coord = rawCoords[type];
-        if (coord && typeof coord === "object") {
-          const x = Number(Array.isArray(coord) ? coord[0] : coord.x);
-          const y = Number(Array.isArray(coord) ? coord[1] : coord.y);
-          if (Number.isFinite(x) && Number.isFinite(y)) {
-            coordinates[type] = {
-              x: Math.max(-1, Math.min(1, Math.round(x * 100) / 100)),
-              y: Math.max(0, Math.min(1, Math.round(y * 100) / 100)),
-            };
+    const rawCoords = parsed.cd !== undefined ? parsed.cd : parsed.coordinates;
+    if (rawCoords !== undefined && rawCoords !== null) {
+      if (!isPlainRecord(rawCoords)) return null;
+      for (const type of AMBIENT_SOUND_TYPES) {
+        if (rawCoords[type] !== undefined) {
+          const coord = rawCoords[type];
+          if (!coord || typeof coord !== "object") return null;
+          const x = Array.isArray(coord) ? coord[0] : coord.x;
+          const y = Array.isArray(coord) ? coord[1] : coord.y;
+          if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) {
+            return null;
           }
+          coordinates[type] = {
+            x: Math.max(-1, Math.min(1, Math.round(x * 100) / 100)),
+            y: Math.max(0, Math.min(1, Math.round(y * 100) / 100)),
+          };
         }
-      });
+      }
     }
 
     if (Object.keys(tracks).length === 0) return null;
@@ -2610,6 +2680,10 @@ export function decodeSoundscapeCode(code) {
     if (Object.keys(coordinates).length > 0) {
       result.coordinates = coordinates;
     }
+    Object.defineProperty(result, SOUNDSCAPE_TRACK_UNIT, {
+      value: "percent",
+      enumerable: false,
+    });
     return result;
   } catch {
     return null;

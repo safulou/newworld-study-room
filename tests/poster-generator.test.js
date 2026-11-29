@@ -219,4 +219,45 @@ describe("FocusPosterGenerator", () => {
     expect(masterSvg).toContain("金色植物大師");
     expect(masterSvg).toContain("👑 GB");
   });
+
+  it("escapes plantKey and strips XML 1.0 forbidden control characters into well-formed SVG", () => {
+    const parseSvg = (svg) => new DOMParser().parseFromString(svg, "application/xml");
+
+    // 1. Ampersand in plantKey
+    const svgAmp = FocusPosterGenerator.generateBotanicalSvg({
+      plantKey: "a&b",
+      nickname: "Alice",
+      personalInscription: "Clean",
+    });
+    const docAmp = parseSvg(svgAmp);
+    expect(docAmp.querySelector("parsererror")).toBeNull();
+    expect(docAmp.documentElement.tagName).toBe("svg");
+    expect(svgAmp).toContain("#NW-A&amp;B-001");
+
+    // 2. Markup characters in plantKey must be escaped and produce no extra elements
+    const svgTags = FocusPosterGenerator.generateBotanicalSvg({
+      plantKey: "rose</text><script>alert(1)</script><text>",
+      nickname: "Alice",
+      personalInscription: "Clean",
+    });
+    const docTags = parseSvg(svgTags);
+    expect(docTags.querySelector("parsererror")).toBeNull();
+    expect(docTags.documentElement.tagName).toBe("svg");
+    expect(docTags.querySelectorAll("script")).toHaveLength(0);
+
+    // 3. XML 1.0 forbidden control characters and lone surrogates are removed
+    const svgCtrl = FocusPosterGenerator.generateBotanicalSvg({
+      plantKey: "rose",
+      nickname: "Alice\u0007",
+      firstHarvestDate: "2026-11-29\u0000",
+      personalInscription: "Hello\u000bWorld\u0000\u001f\uFFFE\uD800",
+    });
+    const docCtrl = parseSvg(svgCtrl);
+    expect(docCtrl.querySelector("parsererror")).toBeNull();
+    expect(docCtrl.documentElement.tagName).toBe("svg");
+    expect(svgCtrl).toContain("HelloWorld");
+    expect(svgCtrl).not.toContain("\u000b");
+    expect(svgCtrl).not.toContain("\u0000");
+    expect(svgCtrl).toContain("🌹");
+  });
 });

@@ -2,6 +2,8 @@ const PROFILE_KEY = "newworld-study-room:profile:v3";
 const ROOM_KEY_PREFIX = "newworld-study-room:room:v3:";
 const LEGACY_KEYS = ["newworld-study-room:v2", "newworld-study-room:v1"];
 
+export const VALID_COMPLETION_CHIMES = Object.freeze(["fanfare", "bowl", "wooden_fish", "wind_chime"]);
+
 const starterTips = [
   {
     id: "welcome-1",
@@ -271,7 +273,7 @@ function sanitizeProfile(value = {}) {
     heatmapTheme,
     shortBreakMinutes: Math.max(1, Math.min(30, Number(value.shortBreakMinutes) || profileDefaults.shortBreakMinutes)),
     longBreakMinutes: Math.max(5, Math.min(60, Number(value.longBreakMinutes) || profileDefaults.longBreakMinutes)),
-    completionChime: ["fanfare", "bowl", "wooden_fish", "wind_chime"].includes(value.completionChime)
+    completionChime: VALID_COMPLETION_CHIMES.includes(value.completionChime)
       ? value.completionChime
       : profileDefaults.completionChime,
     syncWithHostTimer: Boolean(value.syncWithHostTimer),

@@ -886,31 +886,69 @@ export class FocusPosterGenerator {
   } = {}) {
     const width = 400;
     const height = 800;
-    const themeConfig = POSTER_THEMES[theme] || POSTER_THEMES.midnight;
-    const plant = PLANT_FLOWER_LANGUAGES[plantKey] || PLANT_FLOWER_LANGUAGES.rose;
-    const escapeXml = (unsafe) =>
-      String(unsafe || "")
+    const safePlantKey = typeof plantKey === "string" && plantKey.trim() ? plantKey : "rose";
+    const themeConfig = Object.prototype.hasOwnProperty.call(POSTER_THEMES, theme)
+      ? POSTER_THEMES[theme]
+      : POSTER_THEMES.midnight;
+    const plant = Object.prototype.hasOwnProperty.call(PLANT_FLOWER_LANGUAGES, safePlantKey)
+      ? PLANT_FLOWER_LANGUAGES[safePlantKey]
+      : PLANT_FLOWER_LANGUAGES.rose;
+
+    // 剔除 XML 1.0 §2.2 禁止字元與孤立代理字元後跳脫 XML 特殊字元
+    const escapeXml = (unsafe) => {
+      const raw = String(unsafe ?? "");
+      let cleaned = "";
+      for (let i = 0; i < raw.length; i++) {
+        const code = raw.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            cleaned += raw[i] + raw[i + 1];
+            i++;
+          }
+          continue;
+        }
+        if (code >= 0xdc00 && code <= 0xdfff) continue;
+        const isAllowedControl = code === 0x09 || code === 0x0a || code === 0x0d;
+        const isForbidden =
+          (code < 0x20 && !isAllowedControl) || code === 0x7f || code === 0xfffe || code === 0xffff;
+        if (isForbidden) continue;
+        cleaned += raw[i];
+      }
+      return cleaned
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&apos;");
+    };
 
-    const safeNickname = escapeXml(String(nickname || "夥伴").slice(0, 24));
-    const safeCount = Math.max(1, Number(harvestCount) || 1);
-    const dateStr = escapeXml(firstHarvestDate || new Date().toISOString().split("T")[0]);
-    const noteText = escapeXml(personalInscription?.trim() || "在寧靜專注的時光中，靜靜扎根，等待下一季綻放。");
-    const specimenCode = `#NW-${plantKey.toUpperCase()}-${String(safeCount).padStart(3, "0")}`;
-    const headerTitle = isMaster
-      ? "👑 EX LIBRIS · GOLDEN BOTANIST 👑"
-      : isGift
-        ? "EX LIBRIS · COMPANION GIFT"
-        : "EX LIBRIS · BOTANICAL ARCHIVE";
-    const subTitle = isMaster
-      ? "— 榮譽傳奇 · 金色植物大師典藏藏書票 —"
-      : isGift
-        ? "— 書 伴 贈 禮 草 木 藏 書 票 —"
-        : "— 新 世 界 自 習 標 本 藏 書 票 —";
+    const rawNickname = typeof nickname === "string" && nickname.length > 0 ? nickname : "夥伴";
+    const safeNickname = escapeXml(rawNickname.slice(0, 24));
+    const safeCount =
+      typeof harvestCount === "number" && Number.isFinite(harvestCount) ? Math.max(1, Math.floor(harvestCount)) : 1;
+    const rawDate =
+      typeof firstHarvestDate === "string" && firstHarvestDate.length > 0
+        ? firstHarvestDate
+        : new Date().toISOString().split("T")[0];
+    const dateStr = escapeXml(rawDate);
+    const rawNote = typeof personalInscription === "string" ? personalInscription.trim() : "";
+    const noteText = escapeXml(rawNote || "在寧靜專注的時光中，靜靜扎根，等待下一季綻放。");
+    const specimenCode = escapeXml(`#NW-${safePlantKey.toUpperCase()}-${String(safeCount).padStart(3, "0")}`);
+    const headerTitle = escapeXml(
+      isMaster
+        ? "👑 EX LIBRIS · GOLDEN BOTANIST 👑"
+        : isGift
+          ? "EX LIBRIS · COMPANION GIFT"
+          : "EX LIBRIS · BOTANICAL ARCHIVE",
+    );
+    const subTitle = escapeXml(
+      isMaster
+        ? "— 榮譽傳奇 · 金色植物大師典藏藏書票 —"
+        : isGift
+          ? "— 書 伴 贈 禮 草 木 藏 書 票 —"
+          : "— 新 世 界 自 習 標 本 藏 書 票 —",
+    );
 
     const outerStroke = isMaster ? "url(#goldFoilGrad)" : themeConfig.outerBorder;
     const outerStrokeWidth = isMaster ? 2.8 : 2;
@@ -984,7 +1022,7 @@ export class FocusPosterGenerator {
   <rect x="36" y="116" width="${width - 72}" height="264" rx="16" ry="16"
         fill="${themeConfig.cardBg}" stroke="${isMaster ? "rgba(245, 158, 11, 0.45)" : themeConfig.cardBorder}" stroke-width="1" />
   <text x="200" y="196" text-anchor="middle" font-size="68" font-family="'Segoe UI Emoji', 'Noto Color Emoji', sans-serif">
-    ${plant.emoji}
+    ${escapeXml(plant.emoji)}
   </text>
   <text x="200" y="242" text-anchor="middle" fill="${isMaster ? "#fef08a" : themeConfig.plantTitle}"
         font-family="Georgia, Cambria, serif" font-size="20" font-weight="bold">

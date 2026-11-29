@@ -1,5 +1,7 @@
 import { Peer } from "peerjs";
+import { AMBIENT_SOUND_TYPES, ACOUSTIC_PRESETS } from "./ambient-sound.js";
 import { cleanText, GIFT_LIMITS, sanitizeGift } from "./gift-card.js";
+import { sanitizeMigrationBundle } from "./safe-render.js";
 
 const MESSAGE_VERSION = 2;
 const MAX_TIPS_IN_SNAPSHOT = 40;
@@ -8,9 +10,22 @@ const TIP_RATE_WINDOW_MS = 10_000;
 const TIP_RATE_LIMIT = 6;
 const OUTBOX_RETRY_MS = 5_000;
 
+const CELEBRATION_KINDS = ["clap", "tea", "highfive"];
+const REACTION_EMOJIS = ["💡", "🔥", "☕", "✨", "💯", "🌱"];
+const INTERACTION_ACTIONS = ["clink", "knock"];
+const VALID_WEATHER_MODES = ["clear", "rain", "snow", "leaves", "stars", "fireflies"];
+const VALID_STATUS_WEATHERS = ["auto", "rain", "snow", "leaves", "clear", "fireflies"];
+const VALID_SPRINT_PRESETS = ["classic", "deep", "sprint", "ultradian", "custom"];
+const VALID_SOUND_TRACKS = new Set(AMBIENT_SOUND_TYPES);
+const VALID_REVERB_PRESETS = new Set(["custom", ...Object.keys(ACOUSTIC_PRESETS)]);
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
 function isTip(value) {
   return Boolean(
-    value &&
+    isPlainObject(value) &&
     typeof value.id === "string" &&
     value.id.length > 0 &&
     value.id.length <= 80 &&
@@ -20,16 +35,17 @@ function isTip(value) {
     typeof value.text === "string" &&
     value.text.trim().length > 0 &&
     value.text.length <= 72 &&
-    Number.isFinite(Number(value.createdAt)),
+    typeof value.createdAt === "number" &&
+    Number.isFinite(value.createdAt),
   );
 }
 
 function publicTip(tip) {
   return {
     id: tip.id,
-    by: tip.by,
-    text: tip.text,
-    createdAt: Number(tip.createdAt),
+    by: cleanText(tip.by, 18),
+    text: cleanText(tip.text, 72),
+    createdAt: tip.createdAt,
   };
 }
 
@@ -39,6 +55,8 @@ function isTimerSync(msg) {
     msg.type === "timer-sync" &&
     ["focus", "shortBreak", "longBreak"].includes(msg.mode) &&
     Number.isFinite(msg.remaining) &&
+    msg.remaining >= 0 &&
+    msg.remaining <= 86_400 &&
     typeof msg.isRunning === "boolean" &&
     Number.isInteger(msg.cycleRound) &&
     msg.cycleRound >= 1 &&
@@ -46,14 +64,39 @@ function isTimerSync(msg) {
   );
 }
 
+function isCelebration(msg) {
+  return Boolean(
+    msg &&
+    msg.type === "peer-celebrate" &&
+    CELEBRATION_KINDS.includes(msg.kind) &&
+    typeof msg.by === "string" &&
+    msg.by.length > 0 &&
+    msg.by.length <= 18 &&
+    cleanText(msg.by, 18).length > 0,
+  );
+}
+
+function isReaction(msg) {
+  return Boolean(
+    msg &&
+    msg.type === "peer-reaction" &&
+    REACTION_EMOJIS.includes(msg.emoji) &&
+    typeof msg.by === "string" &&
+    msg.by.length > 0 &&
+    msg.by.length <= 18 &&
+    cleanText(msg.by, 18).length > 0,
+  );
+}
+
 function isInteraction(msg) {
   return Boolean(
     msg &&
     msg.type === "peer-interaction" &&
-    ["clink", "knock"].includes(msg.action) &&
+    INTERACTION_ACTIONS.includes(msg.action) &&
     typeof msg.by === "string" &&
     msg.by.length > 0 &&
-    msg.by.length <= 18,
+    msg.by.length <= 18 &&
+    cleanText(msg.by, 18).length > 0,
   );
 }
 
@@ -64,30 +107,134 @@ function isPeerStatus(msg) {
     typeof msg.by === "string" &&
     msg.by.length > 0 &&
     msg.by.length <= 18 &&
+    cleanText(msg.by, 18).length > 0 &&
     typeof msg.status === "string" &&
     msg.status.length <= 20 &&
     (msg.herbariumStats === undefined ||
       msg.herbariumStats === null ||
-      (typeof msg.herbariumStats === "object" &&
+      (isPlainObject(msg.herbariumStats) &&
         typeof msg.herbariumStats.harvests === "number" &&
-        typeof msg.herbariumStats.badges === "number")),
+        Number.isFinite(msg.herbariumStats.harvests) &&
+        typeof msg.herbariumStats.badges === "number" &&
+        Number.isFinite(msg.herbariumStats.badges) &&
+        (msg.herbariumStats.isMaster === undefined || typeof msg.herbariumStats.isMaster === "boolean"))),
   );
+}
+
+function sanitizeSoundscapeSync(msg) {
+  if (!isPlainObject(msg) || msg.type !== "soundscape-sync") return null;
+  if (typeof msg.by !== "string" || msg.by.length === 0 || msg.by.length > 18) return null;
+  const by = cleanText(msg.by, 18);
+  if (!by) return null;
+  if (msg.name !== undefined && typeof msg.name !== "string") return null;
+  if (msg.distanceDamping !== undefined && msg.distanceDamping !== null && typeof msg.distanceDamping !== "boolean") {
+    return null;
+  }
+  if (!isPlainObject(msg.tracks)) return null;
+
+  const tracks = {};
+  for (const [key, val] of Object.entries(msg.tracks)) {
+    if (!VALID_SOUND_TRACKS.has(key)) return null;
+    if (typeof val !== "number" || !Number.isFinite(val) || val < 0 || val > 1) return null;
+    tracks[key] = val;
+  }
+
+  let pans = {};
+  if (msg.pans !== undefined && msg.pans !== null) {
+    if (!isPlainObject(msg.pans)) return null;
+    pans = {};
+    for (const [key, val] of Object.entries(msg.pans)) {
+      if (!VALID_SOUND_TRACKS.has(key)) return null;
+      if (typeof val !== "number" || !Number.isFinite(val) || val < -1 || val > 1) return null;
+      pans[key] = val;
+    }
+  }
+
+  let coordinates = null;
+  if (msg.coordinates !== undefined && msg.coordinates !== null) {
+    if (!isPlainObject(msg.coordinates)) return null;
+    coordinates = {};
+    for (const [key, coord] of Object.entries(msg.coordinates)) {
+      if (!VALID_SOUND_TRACKS.has(key) || !isPlainObject(coord)) return null;
+      if (
+        typeof coord.x !== "number" ||
+        !Number.isFinite(coord.x) ||
+        coord.x < -1 ||
+        coord.x > 1 ||
+        typeof coord.y !== "number" ||
+        !Number.isFinite(coord.y) ||
+        coord.y < -1 ||
+        coord.y > 1
+      ) {
+        return null;
+      }
+      coordinates[key] = { x: coord.x, y: coord.y };
+    }
+  }
+
+  let eq = null;
+  if (msg.eq !== undefined && msg.eq !== null) {
+    if (!isPlainObject(msg.eq)) return null;
+    eq = {};
+    for (const band of ["bass", "mid", "treble"]) {
+      if (msg.eq[band] === undefined) continue;
+      const val = msg.eq[band];
+      if (typeof val !== "number" || !Number.isFinite(val) || val < -12 || val > 12) return null;
+      eq[band] = val;
+    }
+  }
+
+  let reverb = null;
+  if (msg.reverb !== undefined && msg.reverb !== null) {
+    if (!isPlainObject(msg.reverb)) return null;
+    reverb = {};
+    if (msg.reverb.preset !== undefined) {
+      if (typeof msg.reverb.preset !== "string" || !VALID_REVERB_PRESETS.has(msg.reverb.preset)) return null;
+      reverb.preset = msg.reverb.preset;
+    }
+    if (msg.reverb.wet !== undefined) {
+      const wet = msg.reverb.wet;
+      if (typeof wet !== "number" || !Number.isFinite(wet) || wet < 0 || wet > 1) return null;
+      reverb.wet = wet;
+    }
+    if (msg.reverb.duration !== undefined) {
+      const duration = msg.reverb.duration;
+      if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0.2 || duration > 4.0) return null;
+      reverb.duration = duration;
+    }
+    if (msg.reverb.decay !== undefined) {
+      const decay = msg.reverb.decay;
+      if (typeof decay !== "number" || !Number.isFinite(decay) || decay < 0.5 || decay > 5.0) return null;
+      reverb.decay = decay;
+    }
+  }
+
+  return {
+    type: "soundscape-sync",
+    version: MESSAGE_VERSION,
+    by,
+    name: cleanText(msg.name || "房主音景", 30) || "房主音景",
+    tracks,
+    pans,
+    coordinates,
+    distanceDamping: typeof msg.distanceDamping === "boolean" ? msg.distanceDamping : null,
+    eq,
+    reverb,
+    timestamp: Number.isFinite(msg.timestamp) ? msg.timestamp : Date.now(),
+  };
 }
 
 function isSoundscapeSync(msg) {
-  return Boolean(
-    msg &&
-    msg.type === "soundscape-sync" &&
-    typeof msg.tracks === "object" &&
-    msg.tracks !== null &&
-    typeof msg.by === "string" &&
-    msg.by.length > 0 &&
-    msg.by.length <= 18 &&
-    (msg.distanceDamping === undefined || typeof msg.distanceDamping === "boolean"),
-  );
+  return sanitizeSoundscapeSync(msg) !== null;
 }
 
-const VALID_WEATHER_MODES = ["clear", "rain", "snow", "leaves", "stars", "fireflies"];
+function isMigrationData(msg) {
+  if (!isPlainObject(msg) || msg.type !== "migration-data") return false;
+  if (msg.targetPeerId !== undefined && msg.targetPeerId !== null && !safeHostId(msg.targetPeerId)) {
+    return false;
+  }
+  return sanitizeMigrationBundle(msg.bundle) !== null;
+}
 
 function isWeatherSync(msg) {
   return Boolean(
@@ -97,7 +244,8 @@ function isWeatherSync(msg) {
     VALID_WEATHER_MODES.includes(msg.mode) &&
     typeof msg.by === "string" &&
     msg.by.length > 0 &&
-    msg.by.length <= 18,
+    msg.by.length <= 18 &&
+    cleanText(msg.by, 18).length > 0,
   );
 }
 
@@ -296,121 +444,174 @@ export class P2PRoom extends EventTarget {
   }
 
   handleMessage(message, source) {
-    if (!message || typeof message !== "object" || message.version !== MESSAGE_VERSION) return;
+    if (!isPlainObject(message) || message.version !== MESSAGE_VERSION) return;
     if (message.type === "snapshot" && this.role === "guest") {
-      const tips = Array.isArray(message.tips) ? message.tips.filter(isTip).map(publicTip) : [];
-      const roomName = String(message.roomName || "Study Room")
-        .trim()
-        .slice(0, 24);
+      const tips = Array.isArray(message.tips)
+        ? message.tips.slice(0, MAX_TIPS_IN_SNAPSHOT).filter(isTip).map(publicTip)
+        : [];
+      const roomName =
+        typeof message.roomName === "string" ? cleanText(message.roomName, 24) || "Study Room" : "Study Room";
       this.dispatchEvent(new CustomEvent("snapshot", { detail: { roomName, tips } }));
       return;
     }
     if (message.type === "room-meta" && this.role === "guest") {
-      const roomName = String(message.roomName || "Study Room")
-        .trim()
-        .slice(0, 24);
+      const roomName =
+        typeof message.roomName === "string" ? cleanText(message.roomName, 24) || "Study Room" : "Study Room";
       this.dispatchEvent(new CustomEvent("room-meta", { detail: { roomName } }));
       return;
     }
     if (message.type === "presence" && this.role === "guest") {
-      this.emitPresence(Math.max(1, Math.min(MAX_ROOM_MEMBERS, Number(message.count) || 1)));
+      if (typeof message.count !== "number" || !Number.isFinite(message.count)) return;
+      this.emitPresence(Math.max(1, Math.min(MAX_ROOM_MEMBERS, Math.floor(message.count))));
       return;
     }
-    if (message.type === "tip-ack" && this.role === "guest" && typeof message.id === "string") {
+    if (
+      message.type === "tip-ack" &&
+      this.role === "guest" &&
+      typeof message.id === "string" &&
+      message.id.length > 0 &&
+      message.id.length <= 80
+    ) {
       if (this.pendingTips.delete(message.id)) {
         this.dispatchEvent(new CustomEvent("tip-delivery", { detail: { id: message.id, delivery: "sent" } }));
       }
       return;
     }
     if (message.type === "peer-status" && isPeerStatus(message)) {
-      const effectivePeerId = String(message.peerId || source?.peer || "").slice(0, 80);
-      const sanitizedStats =
-        message.herbariumStats && typeof message.herbariumStats === "object"
-          ? {
-              harvests: Math.max(0, Math.floor(Number(message.herbariumStats.harvests) || 0)),
-              badges: Math.max(0, Math.floor(Number(message.herbariumStats.badges) || 0)),
-              isMaster: Boolean(message.herbariumStats.isMaster),
-            }
-          : null;
+      const effectivePeerId = safeHostId(source?.peer || message.peerId || "");
+      const sanitizedStats = isPlainObject(message.herbariumStats)
+        ? {
+            harvests: Math.max(0, Math.floor(message.herbariumStats.harvests)),
+            badges: Math.max(0, Math.floor(message.herbariumStats.badges)),
+            isMaster: message.herbariumStats.isMaster === true,
+          }
+        : null;
       const sanitized = {
         type: "peer-status",
         version: MESSAGE_VERSION,
         peerId: effectivePeerId,
-        by: String(message.by || "夥伴").slice(0, 18),
-        status: String(message.status || "idle").slice(0, 20),
-        plant: String(message.plant || "rose").slice(0, 20),
-        intention: typeof message.intention === "string" ? message.intention.slice(0, 48) : "",
-        weather: ["auto", "rain", "snow", "leaves", "clear", "fireflies"].includes(message.weather)
-          ? message.weather
-          : "auto",
-        sprintPreset: ["classic", "deep", "sprint", "ultradian", "custom"].includes(message.sprintPreset)
-          ? message.sprintPreset
-          : "classic",
+        by: cleanText(message.by, 18) || "夥伴",
+        status: cleanText(message.status || "idle", 20) || "idle",
+        plant:
+          typeof message.plant === "string" && /^[a-zA-Z0-9_-]{1,24}$/.test(message.plant) ? message.plant : "rose",
+        intention: typeof message.intention === "string" ? cleanText(message.intention, 48) : "",
+        weather: VALID_STATUS_WEATHERS.includes(message.weather) ? message.weather : "auto",
+        sprintPreset: VALID_SPRINT_PRESETS.includes(message.sprintPreset) ? message.sprintPreset : "classic",
         ...(sanitizedStats ? { herbariumStats: sanitizedStats } : {}),
-        timestamp: Number(message.timestamp) || Date.now(),
+        timestamp: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
       };
       if (effectivePeerId) {
         this.peerStatuses.set(effectivePeerId, sanitized);
       }
       this.dispatchEvent(new CustomEvent("peer-status", { detail: sanitized }));
       if (this.role === "host") {
-        this.broadcast(sanitized, source.peer);
+        this.broadcast(sanitized, source?.peer);
       }
       return;
     }
-    if (message.type === "peer-celebrate") {
-      this.dispatchEvent(new CustomEvent("peer-celebrate", { detail: message }));
+    if (message.type === "peer-celebrate" && isCelebration(message)) {
+      const sanitized = {
+        type: "peer-celebrate",
+        version: MESSAGE_VERSION,
+        kind: message.kind,
+        by: cleanText(message.by, 18),
+        timestamp: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+      };
+      this.dispatchEvent(new CustomEvent("peer-celebrate", { detail: sanitized }));
       if (this.role === "host") {
-        this.broadcast(message, source.peer);
+        this.broadcast(sanitized, source?.peer);
       }
       return;
     }
-    if (message.type === "peer-reaction") {
-      this.dispatchEvent(new CustomEvent("peer-reaction", { detail: message }));
+    if (message.type === "peer-reaction" && isReaction(message)) {
+      const sanitized = {
+        type: "peer-reaction",
+        version: MESSAGE_VERSION,
+        emoji: message.emoji,
+        by: cleanText(message.by, 18),
+        timestamp: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+      };
+      this.dispatchEvent(new CustomEvent("peer-reaction", { detail: sanitized }));
       if (this.role === "host") {
-        this.broadcast(message, source.peer);
+        this.broadcast(sanitized, source?.peer);
       }
       return;
     }
     if (message.type === "peer-interaction" && isInteraction(message)) {
-      this.dispatchEvent(new CustomEvent("peer-interaction", { detail: message }));
+      const sanitized = {
+        type: "peer-interaction",
+        version: MESSAGE_VERSION,
+        action: message.action,
+        by: cleanText(message.by, 18),
+        timestamp: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+      };
+      this.dispatchEvent(new CustomEvent("peer-interaction", { detail: sanitized }));
       if (this.role === "host") {
-        this.broadcast(message, source.peer);
+        this.broadcast(sanitized, source?.peer);
       }
       return;
     }
-    if (message.type === "migration-data") {
-      this.dispatchEvent(new CustomEvent("migration-data", { detail: message }));
-      if (this.role === "host" && message.targetPeerId && message.targetPeerId !== this.selfId) {
-        const target = this.connections.get(message.targetPeerId);
-        if (target) this.send(target, message);
+    if (message.type === "migration-data" && isMigrationData(message)) {
+      const cleanBundle = sanitizeMigrationBundle(message.bundle);
+      if (!cleanBundle) return;
+      const targetPeerId =
+        message.targetPeerId !== undefined && message.targetPeerId !== null ? safeHostId(message.targetPeerId) : null;
+      const sanitized = {
+        type: "migration-data",
+        version: MESSAGE_VERSION,
+        bundle: cleanBundle,
+        fromPeerId: safeHostId(source?.peer || message.fromPeerId || ""),
+        targetPeerId,
+        timestamp: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+      };
+      this.dispatchEvent(new CustomEvent("migration-data", { detail: sanitized }));
+      if (this.role === "host" && targetPeerId && targetPeerId !== this.selfId) {
+        const target = this.connections.get(targetPeerId);
+        if (target) this.send(target, sanitized);
       }
       return;
     }
     if (message.type === "timer-sync" && this.role === "guest" && isTimerSync(message)) {
-      this.dispatchEvent(new CustomEvent("timer-sync", { detail: message }));
+      const sanitized = {
+        type: "timer-sync",
+        version: MESSAGE_VERSION,
+        mode: message.mode,
+        remaining: Math.max(0, Math.floor(message.remaining)),
+        isRunning: message.isRunning,
+        cycleRound: message.cycleRound,
+        timestamp: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+      };
+      this.dispatchEvent(new CustomEvent("timer-sync", { detail: sanitized }));
       return;
     }
-    if (message.type === "soundscape-sync" && isSoundscapeSync(message)) {
-      this.dispatchEvent(new CustomEvent("soundscape-sync", { detail: message }));
+    if (message.type === "soundscape-sync") {
+      const sanitized = sanitizeSoundscapeSync(message);
+      if (!sanitized) return;
+      this.dispatchEvent(new CustomEvent("soundscape-sync", { detail: sanitized }));
       if (this.role === "host") {
-        this.broadcast(message, source.peer);
+        this.broadcast(sanitized, source?.peer);
       }
       return;
     }
     if (message.type === "weather-sync" && isWeatherSync(message)) {
-      this.dispatchEvent(new CustomEvent("weather-sync", { detail: message }));
+      const sanitized = {
+        type: "weather-sync",
+        version: MESSAGE_VERSION,
+        by: cleanText(message.by, 18),
+        mode: message.mode,
+        timestamp: Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+      };
+      this.dispatchEvent(new CustomEvent("weather-sync", { detail: sanitized }));
       if (this.role === "host") {
-        this.broadcast(message, source.peer);
+        this.broadcast(sanitized, source?.peer);
       }
       return;
     }
     if (message.type === "bookmark-gift" && isBookmarkGift(message)) {
-      // R7：贈禮欄位來自對方，限長度、去控制字元才交給畫面（轉送給其他人也用清過的版本）
       const bookmark = sanitizeGift(message.bookmark);
       this.dispatchEvent(new CustomEvent("bookmark-gift", { detail: bookmark }));
       if (this.role === "host") {
-        this.broadcast({ ...message, bookmark }, source.peer);
+        this.broadcast({ type: "bookmark-gift", version: MESSAGE_VERSION, bookmark }, source?.peer);
       }
       return;
     }
@@ -418,12 +619,12 @@ export class P2PRoom extends EventTarget {
       const g = message.gratitude;
       const gratitude = {
         senderNickname: cleanText(g.senderNickname, GIFT_LIMITS.senderNickname),
-        plantKey: /^[a-zA-Z0-9_-]{1,40}$/.test(String(g.plantKey || "")) ? g.plantKey : "",
-        replyMessage: cleanText(g.replyMessage, GIFT_LIMITS.quote),
+        plantKey: typeof g.plantKey === "string" && /^[a-zA-Z0-9_-]{1,40}$/.test(g.plantKey) ? g.plantKey : "",
+        replyMessage: typeof g.replyMessage === "string" ? cleanText(g.replyMessage, GIFT_LIMITS.quote) : "",
       };
       this.dispatchEvent(new CustomEvent("bookmark-gratitude", { detail: gratitude }));
       if (this.role === "host") {
-        this.broadcast({ ...message, gratitude }, source.peer);
+        this.broadcast({ type: "bookmark-gratitude", version: MESSAGE_VERSION, gratitude }, source?.peer);
       }
       return;
     }
@@ -431,7 +632,7 @@ export class P2PRoom extends EventTarget {
 
     const tip = publicTip(message.tip);
     if (this.role === "host") {
-      if (!this.allowTipFrom(source.peer)) {
+      if (!this.allowTipFrom(source?.peer)) {
         this.dispatchEvent(new CustomEvent("security-event", { detail: "已限制過於頻繁的 Tip" }));
         return;
       }
@@ -439,7 +640,7 @@ export class P2PRoom extends EventTarget {
       if (this.seen.has(tip.id)) return;
       this.seen.add(tip.id);
       this.dispatchEvent(new CustomEvent("tip", { detail: tip }));
-      this.broadcast({ type: "tip", version: MESSAGE_VERSION, tip }, source.peer);
+      this.broadcast({ type: "tip", version: MESSAGE_VERSION, tip }, source?.peer);
       return;
     }
 
@@ -822,7 +1023,11 @@ export const p2pInternals = {
   isTip,
   publicTip,
   isTimerSync,
+  isCelebration,
+  isReaction,
+  isMigrationData,
   isSoundscapeSync,
+  sanitizeSoundscapeSync,
   isWeatherSync,
   isInteraction,
   isPeerStatus,
@@ -833,6 +1038,9 @@ export const p2pInternals = {
   roomParams,
   validIceServers,
   VALID_WEATHER_MODES,
-  REACTION_EMOJIS: ["💡", "🔥", "☕", "✨", "💯", "🌱"],
-  INTERACTION_ACTIONS: ["clink", "knock"],
+  CELEBRATION_KINDS,
+  REACTION_EMOJIS,
+  INTERACTION_ACTIONS,
+  VALID_SOUND_TRACKS,
+  VALID_REVERB_PRESETS,
 };

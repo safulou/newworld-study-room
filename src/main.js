@@ -80,6 +80,7 @@ import {
   ACOUSTIC_PRESETS,
   encodeSoundscapeCode,
   decodeSoundscapeCode,
+  soundscapeTracksToRatios,
 } from "./services/ambient-sound.js";
 import { BackgroundMusic } from "./services/background-music.js";
 import { CompanionSoundManager } from "./services/companion-sound.js";
@@ -89,6 +90,7 @@ import { LofiGenerator } from "./services/lofi-generator.js";
 import { NotificationManager } from "./services/notification-manager.js";
 import {
   StudyStatsManager,
+  formatLocalDateKey,
   PLANT_BOTANICAL_SPECIES,
   GARDEN_DIURNAL_PHASES,
   getGardenDiurnalPhase,
@@ -96,6 +98,17 @@ import {
 import { TaskTracker } from "./services/task-tracker.js";
 import { FocusPosterGenerator } from "./services/poster-generator.js";
 import { renderQrToCanvas, downloadQrCanvas, copyQrCanvasToClipboard } from "./services/qr-service.js";
+import {
+  sanitizeMigrationBundle,
+  buildTimelineItemContent,
+  buildMixerTrackElement,
+  buildBinauralLabelFragment,
+  buildCategoryBreakdownRow,
+  buildHourlyChartBars,
+  buildPlantsViewContent,
+  buildBadgesViewContent,
+  buildEmptyGiftsCard,
+} from "./services/safe-render.js";
 import { WeatherEngine } from "./services/weather-engine.js";
 import { createStore, AFFINITY_RANKS, getAffinityRank, AFFINITY_AURAS, getUnlockedAura } from "./state/store.js";
 
@@ -809,7 +822,9 @@ function bindTipSignal() {
 }
 
 function replaceButtonIcon(button, iconName, label) {
-  button.innerHTML = `<i data-lucide="${iconName}"></i>`;
+  const iconEl = document.createElement("i");
+  iconEl.setAttribute("data-lucide", iconName);
+  button.replaceChildren(iconEl);
   button.setAttribute("aria-label", label);
   button.title = label;
   createIcons({ icons });
@@ -1043,10 +1058,7 @@ function renderTasks() {
 
 function renderStats() {
   const summary = studyStats.getExecutiveSummary();
-  const today = new Date().toISOString().split("T")[0];
-  const todayMinutes = studyStats.history
-    .filter((h) => h.date === today)
-    .reduce((sum, h) => sum + (h.durationMinutes || 0), 0);
+  const { todayMinutes } = studyStats.getDailyGoalProgress();
   const totalHarvest = Object.values(summary.harvestCounts).reduce((a, b) => a + b, 0);
 
   elements.streakBadge.textContent = `🔥 ${summary.streakDays} 天連續`;
@@ -1138,24 +1150,9 @@ function renderCategoryBreakdown() {
     }
   }
 
-  elements.categoryBreakdownList.innerHTML = breakdown.categories
-    .map((cat) => {
-      return `
-        <div class="category-breakdown-row">
-          <div class="category-row-meta">
-            <span class="category-row-label">
-              <span>${cat.icon}</span>
-              <span>${cat.label}</span>
-            </span>
-            <span class="category-row-stats">${cat.minutes} 分鐘 · ${cat.percent}%</span>
-          </div>
-          <div class="category-bar-bg">
-            <div class="category-bar-fill" style="width: ${cat.percent}%; background: ${cat.color};"></div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
+  elements.categoryBreakdownList.replaceChildren(
+    ...breakdown.categories.map((cat) => buildCategoryBreakdownRow(document, cat)),
+  );
 }
 
 const timelineFilter = {
@@ -1196,9 +1193,12 @@ function renderSessionTimeline() {
       timelineFilter.plant !== "all" ||
       timelineFilter.rating !== "all" ||
       timelineFilter.range !== "today";
-    elements.sessionTimelineList.innerHTML = `<div class="session-timeline-empty">${
-      isFiltered ? "此搜尋與篩選條件下無符合的專注歷程 🔍" : "此篩選條件下尚無專注記錄，開始專注來播種吧！🌱"
-    }</div>`;
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "session-timeline-empty";
+    emptyEl.textContent = isFiltered
+      ? "此搜尋與篩選條件下無符合的專注歷程 🔍"
+      : "此篩選條件下尚無專注記錄，開始專注來播種吧！🌱";
+    elements.sessionTimelineList.replaceChildren(emptyEl);
     return;
   }
 
@@ -1219,7 +1219,7 @@ function renderSessionTimeline() {
     pine: "🌲",
   };
 
-  elements.sessionTimelineList.innerHTML = "";
+  elements.sessionTimelineList.replaceChildren();
   filtered.sessions.forEach((session) => {
     const item = document.createElement("div");
     item.className = "session-timeline-item";
@@ -1235,30 +1235,26 @@ function renderSessionTimeline() {
       warmup: { label: "漸入佳境", icon: "🌱" },
     };
     const rat = ratingBadges[session.rating] || ratingBadges.flow;
-    const noteHtml = session.note ? `<span class="timeline-note" title="${session.note}">${session.note}</span>` : "";
+    const { fragment, ratingBtn, noteEl } = buildTimelineItemContent(document, {
+      datePrefix,
+      timeStr,
+      category: cat,
+      rating: rat,
+      taskTitle: session.taskTitle || "",
+      note: session.note || "",
+      durationMinutes: session.durationMinutes,
+      plantHarvested: session.plantHarvested || "",
+      plantEmoji,
+    });
+    item.append(fragment);
 
-    item.innerHTML = `
-      <span class="timeline-time">${datePrefix}${timeStr}</span>
-      <span class="timeline-category-badge" style="background: ${cat.bg}; color: ${cat.color};">
-        <span>${cat.icon}</span>
-        <span>${cat.label}</span>
-      </span>
-      <button type="button" class="timeline-rating" title="心流狀態：${rat.label} (點擊切換)" aria-label="切換心流狀態：${rat.label}">${rat.icon}</button>
-      <span class="timeline-task-title" title="${session.taskTitle || "自主專注"}">${session.taskTitle || "自主專注"}</span>
-      ${noteHtml}
-      <span class="timeline-duration">${session.durationMinutes}m</span>
-      <span class="timeline-plant" title="收穫 ${session.plantHarvested || "植物"}">${plantEmoji}</span>
-    `;
-
-    const ratBtn = item.querySelector(".timeline-rating");
-    ratBtn?.addEventListener("click", () => {
+    ratingBtn?.addEventListener("click", () => {
       const nextRating = session.rating === "flow" ? "steady" : session.rating === "steady" ? "warmup" : "flow";
       studyStats.updateSession(session.id, { rating: nextRating });
       renderStats();
       showToast(`已將此記錄調整為「${ratingBadges[nextRating].label}」！`);
     });
 
-    const noteEl = item.querySelector(".timeline-note");
     if (noteEl) {
       noteEl.style.cursor = "pointer";
       noteEl.addEventListener("click", () => {
@@ -1271,7 +1267,7 @@ function renderSessionTimeline() {
     editBtn.className = "timeline-edit-btn";
     editBtn.title = "編輯此筆專注任務與心得筆記";
     editBtn.setAttribute("aria-label", "編輯此筆專注記錄");
-    editBtn.innerHTML = "✏️";
+    editBtn.textContent = "✏️";
     editBtn.addEventListener("click", () => {
       openSessionEditModal(session);
     });
@@ -1281,7 +1277,7 @@ function renderSessionTimeline() {
     delBtn.className = "timeline-del-btn";
     delBtn.title = "刪除此筆專注記錄";
     delBtn.setAttribute("aria-label", "刪除此筆記錄");
-    delBtn.innerHTML = "&times;";
+    delBtn.textContent = "×";
     delBtn.addEventListener("click", () => {
       const removed = studyStats.deleteSession(session.id);
       if (removed) {
@@ -1461,23 +1457,7 @@ function renderHourlyDistribution() {
     elements.peakFlowBadge.textContent = `心流高峰：${startHourStr}:00 - ${endHourStr}:00 (${dist.peakMinutes}分)`;
   }
 
-  const maxVal = Math.max(...dist.hours, 1);
-  const chartHeight = 44;
-
-  const rects = dist.hours
-    .map((minutes, h) => {
-      const isPeak = dist.peakMinutes > 0 && h === dist.peakHour;
-      const barHeight = minutes > 0 ? Math.max(4, Math.round((minutes / maxVal) * chartHeight)) : 2;
-      const x = h * 10 + 1.5;
-      const y = 50 - barHeight;
-      const hourLabel = `${String(h).padStart(2, "0")}:00`;
-      const tooltip = `${hourLabel} - ${minutes} 分鐘專注`;
-      const cls = isPeak ? "hourly-bar peak" : "hourly-bar";
-      return `<rect class="${cls}" x="${x}" y="${y}" width="7" height="${barHeight}" rx="1.5"><title>${tooltip}</title></rect>`;
-    })
-    .join("");
-
-  elements.hourlyChartSvg.innerHTML = rects;
+  elements.hourlyChartSvg.replaceChildren(buildHourlyChartBars(document, dist));
 }
 
 function updateNotificationUI(state = store.get()) {
@@ -1488,25 +1468,26 @@ function updateNotificationUI(state = store.get()) {
     elements.toggleNotification.className = "notification-btn";
     return;
   }
+  const setNotifButton = (iconName, labelText, className) => {
+    elements.toggleNotification.disabled = false;
+    elements.toggleNotification.className = className;
+    const iconEl = document.createElement("i");
+    iconEl.setAttribute("data-lucide", iconName);
+    const labelEl = document.createElement("span");
+    labelEl.id = "notificationBtnText";
+    labelEl.textContent = labelText;
+    elements.toggleNotification.replaceChildren(iconEl, labelEl);
+    elements.notificationBtnText = labelEl;
+    createIcons({ icons });
+  };
   const perm = notificationManager.getPermission();
   if (perm === "denied") {
-    elements.toggleNotification.disabled = false;
-    elements.toggleNotification.className = "notification-btn blocked";
-    elements.toggleNotification.innerHTML =
-      '<i data-lucide="bell-off"></i><span id="notificationBtnText">通知已封鎖（瀏覽器設定）</span>';
-    createIcons({ icons });
+    setNotifButton("bell-off", "通知已封鎖（瀏覽器設定）", "notification-btn blocked");
   } else if (perm === "granted" && state.desktopNotifications) {
-    elements.toggleNotification.disabled = false;
-    elements.toggleNotification.className = "notification-btn active";
-    elements.toggleNotification.innerHTML =
-      '<i data-lucide="bell-ring"></i><span id="notificationBtnText">桌面通知：已開啟</span>';
-    createIcons({ icons });
+    setNotifButton("bell-ring", "桌面通知：已開啟", "notification-btn active");
   } else {
-    elements.toggleNotification.disabled = false;
-    elements.toggleNotification.className = "notification-btn";
     const label = perm === "granted" ? "桌面通知：已關閉（點擊啟用）" : "開啟桌面通知";
-    elements.toggleNotification.innerHTML = `<i data-lucide="bell"></i><span id="notificationBtnText">${label}</span>`;
-    createIcons({ icons });
+    setNotifButton("bell", label, "notification-btn");
   }
 }
 
@@ -2614,55 +2595,37 @@ function renderAmbientMixer() {
   const isPanSlider = activeElement?.classList?.contains("mixer-track-pan-slider");
   const isFreqSlider = activeElement?.classList?.contains("mixer-track-freq-slider");
 
-  elements.ambientMixerTracks.innerHTML = activeTracks
-    .map((name) => {
+  elements.ambientMixerTracks.replaceChildren(
+    ...activeTracks.map((name) => {
       const meta = TRACK_METAS[name] || { name, icon: "volume-2" };
       const vol = Math.round(ambientSound.getTrackVolume(name) * 100);
       const pan = ambientSound.getTrackPan(name);
       const panPercent = Math.round(pan * 100);
       const panText = formatPanLabel(pan);
-
-      let binauralHtml = "";
+      let binaural = null;
       if (name.startsWith("binaural_")) {
         const freqConfig = ambientSound.getBinauralBeatFrequency(name) || { base: 210, diff: 10 };
-        const band = getBinauralBandInfo(freqConfig.diff);
-        binauralHtml = `
-          <div class="mixer-binaural-row">
-            <span class="mixer-binaural-label">節律: <strong>${freqConfig.diff.toFixed(1)} Hz</strong> · ${band.icon} ${band.band} (${band.desc})</span>
-            <div class="mixer-binaural-controls">
-              <input class="mixer-track-freq-slider" type="range" min="1" max="45" step="0.5" value="${freqConfig.diff}" aria-label="${meta.name} 雙耳節律頻率微調" />
-            </div>
-          </div>
-        `;
+        binaural = { diff: freqConfig.diff, band: getBinauralBandInfo(freqConfig.diff) };
       }
-
-      return `
-        <div class="ambient-mixer-track" data-track="${name}">
-          <div class="mixer-track-row">
-            <span class="mixer-track-name" title="${meta.name}">${meta.name}</span>
-            <input class="mixer-track-slider" type="range" min="0" max="100" step="1" value="${vol}" aria-label="${meta.name} 軌道音量" />
-            <span class="mixer-track-value">${vol}%</span>
-          </div>
-          <div class="mixer-pan-row">
-            <span class="mixer-pan-label">方位: ${panText}</span>
-            <div class="mixer-pan-controls">
-              <span class="mixer-pan-indicator">L</span>
-              <input class="mixer-track-pan-slider" type="range" min="-100" max="100" step="5" value="${panPercent}" aria-label="${meta.name} 聲道左右音場方位" />
-              <span class="mixer-pan-indicator">R</span>
-            </div>
-          </div>
-          ${binauralHtml}
-        </div>
-      `;
-    })
-    .join("");
+      return buildMixerTrackElement(document, {
+        trackId: name,
+        trackName: meta.name,
+        vol,
+        panPercent,
+        panText,
+        binaural,
+      });
+    }),
+  );
 
   if (activeTrackAttr) {
     let selector = ".mixer-track-slider";
     if (isPanSlider) selector = ".mixer-track-pan-slider";
     else if (isFreqSlider) selector = ".mixer-track-freq-slider";
-    const restoredSlider = elements.ambientMixerTracks.querySelector(`[data-track="${activeTrackAttr}"] ${selector}`);
-    restoredSlider?.focus();
+    const matchingTrack = Array.from(elements.ambientMixerTracks.querySelectorAll(".ambient-mixer-track")).find(
+      (el) => el.dataset.track === activeTrackAttr,
+    );
+    matchingTrack?.querySelector(selector)?.focus();
   }
 }
 
@@ -2934,7 +2897,7 @@ function bindAmbientSound() {
       const bandInfo = getBinauralBandInfo(diffVal);
       const binauralLabel = trackRow.querySelector(".mixer-binaural-label");
       if (binauralLabel) {
-        binauralLabel.innerHTML = `節律: <strong>${diffVal.toFixed(1)} Hz</strong> · ${bandInfo.icon} ${bandInfo.band} (${bandInfo.desc})`;
+        binauralLabel.replaceChildren(buildBinauralLabelFragment(document, diffVal, bandInfo));
       }
     }
   });
@@ -4063,11 +4026,7 @@ function handleImportSoundscape(rawInput) {
   if (inputName === null) return;
   const finalName = (inputName.trim() || defaultName).slice(0, 16);
 
-  const normalizedTracks = {};
-  for (const [k, v] of Object.entries(decoded.tracks)) {
-    const num = Number(v);
-    normalizedTracks[k] = num > 1 ? Math.round((num / 100) * 100) / 100 : num;
-  }
+  const normalizedTracks = soundscapeTracksToRatios(decoded.tracks);
 
   const newPreset = {
     id: crypto.randomUUID(),
@@ -4107,7 +4066,7 @@ function handleImportSoundscape(rawInput) {
 
 function renderCustomPresets() {
   if (!elements.customPresetsList) return;
-  elements.customPresetsList.innerHTML = "";
+  elements.customPresetsList.replaceChildren();
   const customPresets = store.get().customPresets || [];
   customPresets.forEach((preset, idx) => {
     const chip = document.createElement("div");
@@ -4154,7 +4113,7 @@ function renderCustomPresets() {
     renameBtn.className = "preset-rename-btn";
     renameBtn.title = `重新命名「${preset.name}」`;
     renameBtn.setAttribute("aria-label", `重新命名 ${preset.name}`);
-    renameBtn.innerHTML = "✏️";
+    renameBtn.textContent = "✏️";
     renameBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const input = window.prompt("請輸入新的音景預設名稱：", preset.name);
@@ -4171,7 +4130,7 @@ function renderCustomPresets() {
     dupBtn.className = "preset-rename-btn";
     dupBtn.title = `複製「${preset.name}」副本`;
     dupBtn.setAttribute("aria-label", `複製預設 ${preset.name}`);
-    dupBtn.innerHTML = "📋";
+    dupBtn.textContent = "📋";
     dupBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const success = store.duplicateCustomPreset(preset.id);
@@ -4188,7 +4147,7 @@ function renderCustomPresets() {
     shareBtn.className = "preset-share-btn";
     shareBtn.title = `複製「${preset.name}」音景分享連結`;
     shareBtn.setAttribute("aria-label", `複製分享連結 ${preset.name}`);
-    shareBtn.innerHTML = "🔗";
+    shareBtn.textContent = "🔗";
     shareBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
       try {
@@ -4210,7 +4169,7 @@ function renderCustomPresets() {
     posterBtn.className = "preset-poster-btn";
     posterBtn.title = `製作「${preset.name}」音景拍立得分享卡`;
     posterBtn.setAttribute("aria-label", `製作音景拍立得 ${preset.name}`);
-    posterBtn.innerHTML = "🎴";
+    posterBtn.textContent = "🎴";
     posterBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       openSoundscapePosterModal(preset);
@@ -4221,7 +4180,7 @@ function renderCustomPresets() {
     delBtn.className = "preset-del-btn";
     delBtn.title = `刪除「${preset.name}」預設`;
     delBtn.setAttribute("aria-label", `刪除預設 ${preset.name}`);
-    delBtn.innerHTML = "&times;";
+    delBtn.textContent = "×";
     delBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const updated = (store.get().customPresets || []).filter((p) => p.id !== preset.id);
@@ -4239,7 +4198,7 @@ function renderCustomPresets() {
         pinBtn.className = "preset-pin-btn";
         pinBtn.title = `置頂「${preset.name}」`;
         pinBtn.setAttribute("aria-label", `置頂 ${preset.name}`);
-        pinBtn.innerHTML = "⭐";
+        pinBtn.textContent = "⭐";
         pinBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           store.reorderCustomPreset(preset.id, "top");
@@ -4252,7 +4211,7 @@ function renderCustomPresets() {
         upBtn.className = "preset-move-btn";
         upBtn.title = `上移「${preset.name}」`;
         upBtn.setAttribute("aria-label", `上移 ${preset.name}`);
-        upBtn.innerHTML = "▲";
+        upBtn.textContent = "▲";
         upBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           store.reorderCustomPreset(preset.id, "up");
@@ -4267,7 +4226,7 @@ function renderCustomPresets() {
         downBtn.className = "preset-move-btn";
         downBtn.title = `下移「${preset.name}」`;
         downBtn.setAttribute("aria-label", `下移 ${preset.name}`);
-        downBtn.innerHTML = "▼";
+        downBtn.textContent = "▼";
         downBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           store.reorderCustomPreset(preset.id, "down");
@@ -4672,28 +4631,19 @@ function deserializeMigrationBundle(code) {
 }
 
 function applyMigrationBundle(bundle) {
-  if (!bundle || bundle.app !== "newworld-study-room") {
+  const cleanBundle = sanitizeMigrationBundle(bundle);
+  if (!cleanBundle) {
     throw new Error("無效的資料包格式");
   }
 
-  if (bundle.profile && typeof bundle.profile === "object") {
-    store.update({
-      roomName: bundle.profile.roomName,
-      nickname: bundle.profile.nickname,
-      minutes: bundle.profile.minutes,
-      shortBreakMinutes: bundle.profile.shortBreakMinutes,
-      longBreakMinutes: bundle.profile.longBreakMinutes,
-      completionChime: bundle.profile.completionChime,
-      plantType: bundle.profile.plantType,
-      flowAutopilot: bundle.profile.flowAutopilot,
-      windDownAlert: bundle.profile.windDownAlert,
-    });
+  if (cleanBundle.profile && Object.keys(cleanBundle.profile).length > 0) {
+    store.update(cleanBundle.profile);
   }
 
-  if (Array.isArray(bundle.tasks)) {
+  if (Array.isArray(cleanBundle.tasks)) {
     const existingIds = new Set(taskTracker.tasks.map((t) => t.id));
-    bundle.tasks.forEach((importedTask) => {
-      if (importedTask && importedTask.id && !existingIds.has(importedTask.id)) {
+    cleanBundle.tasks.forEach((importedTask) => {
+      if (!existingIds.has(importedTask.id)) {
         taskTracker.tasks.push(importedTask);
         existingIds.add(importedTask.id);
       }
@@ -4702,10 +4652,10 @@ function applyMigrationBundle(bundle) {
     renderTasks();
   }
 
-  if (Array.isArray(bundle.history)) {
+  if (Array.isArray(cleanBundle.history)) {
     const existingHistoryIds = new Set(studyStats.history.map((h) => h.id));
-    bundle.history.forEach((entry) => {
-      if (entry && entry.id && !existingHistoryIds.has(entry.id)) {
+    cleanBundle.history.forEach((entry) => {
+      if (!existingHistoryIds.has(entry.id)) {
         studyStats.history.push(entry);
         existingHistoryIds.add(entry.id);
       }
@@ -4877,7 +4827,6 @@ let currentSoundscapeData = null;
 let currentBookmarkData = null;
 
 function renderPosterCard(theme = store.get().posterTheme || "midnight") {
-  const today = new Date().toISOString().split("T")[0];
   const nickname = store.get().nickname || "旅人";
 
   if (currentPosterMode === "bookmark" && currentBookmarkData) {
@@ -4951,9 +4900,9 @@ function renderPosterCard(theme = store.get().posterTheme || "midnight") {
       elements.posterModalSubtitle.textContent = "純前端 Retina 2x 高解析度繪製 · 免費下載或複製剪貼簿";
 
     const summary = studyStats.getExecutiveSummary();
-    const todayMinutes = studyStats.history
-      .filter((h) => h.date === today)
-      .reduce((sum, h) => sum + (h.durationMinutes || 0), 0);
+    const now = Date.now();
+    const today = formatLocalDateKey(now);
+    const { todayMinutes } = studyStats.getDailyGoalProgress(undefined, now);
     const currentPlant = store.get().plantType || "rose";
     const intention = store.get().focusIntention;
     const quote = intention ? `今日專注焦點：「${intention}」` : "每一分鐘的專注，都是給未來的禮物 ✨";
@@ -5319,7 +5268,7 @@ function renderParkingLot() {
     }
   }
 
-  elements.distractionList.innerHTML = "";
+  elements.distractionList.replaceChildren();
   if (!items.length) {
     const empty = document.createElement("div");
     empty.className = "distraction-empty";
@@ -5363,7 +5312,9 @@ function renderParkingLot() {
     convertBtn.className = "distraction-action-btn promote";
     convertBtn.title = "轉化為待辦任務";
     convertBtn.setAttribute("aria-label", `轉為待辦任務：${item.text}`);
-    convertBtn.innerHTML = '<i data-lucide="plus-circle"></i>';
+    const convertIcon = document.createElement("i");
+    convertIcon.setAttribute("data-lucide", "plus-circle");
+    convertBtn.replaceChildren(convertIcon);
     convertBtn.addEventListener("click", () => {
       taskTracker.addTask(item.text, 1);
       const current = store.get().parkingLot || [];
@@ -5380,7 +5331,9 @@ function renderParkingLot() {
     delBtn.className = "distraction-action-btn delete";
     delBtn.title = "刪除雜念";
     delBtn.setAttribute("aria-label", `刪除雜念：${item.text}`);
-    delBtn.innerHTML = '<i data-lucide="trash-2"></i>';
+    const delIcon = document.createElement("i");
+    delIcon.setAttribute("data-lucide", "trash-2");
+    delBtn.replaceChildren(delIcon);
     delBtn.addEventListener("click", () => {
       const current = store.get().parkingLot || [];
       store.update({ parkingLot: current.filter((p) => p.id !== item.id) });
@@ -5816,8 +5769,12 @@ async function startP2P() {
       `收到來自 ${from} 的小木屋設定與資料鏡像，是否立即套用至本機？\n（此操作將融合任務與里程碑）`,
     );
     if (confirmed) {
-      applyMigrationBundle(detail.bundle);
-      showToast("🎉 已成功自 P2P 即時同步資料鏡像！");
+      try {
+        applyMigrationBundle(detail.bundle);
+        showToast("🎉 已成功自 P2P 即時同步資料鏡像！");
+      } catch {
+        showToast("資料包格式無效，已略過套用。");
+      }
     }
   });
   p2p.addEventListener("peer-status", (event) => {
@@ -6550,104 +6507,14 @@ function renderHerbarium() {
             ? { title: "芳菲初凝", badge: "初露鋒芒" }
             : { title: "初拾片影", badge: "手作啟蒙" };
 
-  elements.plantsView.innerHTML = `
-    <div class="pressed-flora-scrapbook-card">
-      <div class="pressed-flora-stamp">🌸</div>
-      <div class="pressed-flora-info">
-        <div class="pressed-flora-title-row">
-          <span class="pressed-flora-title">落英花押 · 壓花手作集（${floraTier.title}）</span>
-          <span class="pressed-flora-badge">${floraTier.badge}</span>
-        </div>
-        <div class="pressed-flora-desc">輕觸花園中隨微風飄落的花瓣落葉，拾起專屬於你的四季心流時光印記。</div>
-      </div>
-      <div class="pressed-flora-count-pill">
-        <div class="pressed-flora-num">${pressedPetals}</div>
-        <span class="pressed-flora-unit">瓣壓花收藏</span>
-      </div>
-    </div>
-    <div class="plant-grid">
-      ${plants
-        .map(
-          (p) => `
-        <div class="plant-card ${p.unlocked ? "unlocked" : "locked"}">
-          <div class="plant-card-icon">${p.icon}</div>
-          <div class="plant-card-body">
-            <div class="plant-card-title-row">
-              <span class="plant-card-name">${p.name}</span>
-              <span class="plant-card-status">${p.unlocked ? "已綻放" : "未解鎖"}</span>
-            </div>
-            <div class="plant-card-lang">花語：${p.flowerLanguage || p.language || ""}</div>
-            <div class="plant-card-desc">${p.description || ""}</div>
-            <div class="plant-card-stats">
-              <span>採收次數：<strong>${p.harvestCount}</strong> 次</span>
-              ${p.firstUnlockedDate ? `<span>初次綻放：${p.firstUnlockedDate}</span>` : ""}
-            </div>
-            ${
-              p.unlocked
-                ? `
-              <div class="plant-card-actions">
-                <button
-                  type="button"
-                  class="btn-create-bookmark-mini"
-                  data-plant-key="${p.id}"
-                  title="將此植物壓花製成手作草木書籤並匯出"
-                >
-                  🔖 製作草木書籤
-                </button>
-              </div>
-            `
-                : ""
-            }
-          </div>
-        </div>
-      `,
-        )
-        .join("")}
-    </div>
-  `;
+  elements.plantsView.replaceChildren(buildPlantsViewContent(document, { floraTier, pressedPetals, plants }));
 
   const dailyGoalMinutes = store.get().dailyFocusGoalMinutes || 60;
   const todayMinutes = studyStats.getTodayMinutes ? studyStats.getTodayMinutes() : 0;
   const dailyGoalAchieved = todayMinutes >= dailyGoalMinutes;
   const badges = studyStats.getBadges({ dailyGoalAchieved });
 
-  elements.badgesView.innerHTML = `
-    <div class="badge-grid">
-      ${badges
-        .map(
-          (b) => `
-        <div class="badge-card ${b.unlocked ? "unlocked" : "locked"}">
-          <div class="badge-icon">${b.icon}</div>
-          <div class="badge-body">
-            <div class="badge-title-row">
-              <span class="badge-name">${b.name}</span>
-              <div class="badge-tags">
-                ${b.category ? `<span class="badge-category-tag">${b.category}</span>` : ""}
-                <span class="badge-rarity ${b.rarity}">${b.rarity}</span>
-              </div>
-            </div>
-            <div class="badge-desc">${b.description}</div>
-            ${
-              b.unlocked && b.unlockedAt
-                ? `<div class="badge-meta">達成時間：${new Date(b.unlockedAt).toLocaleDateString()}</div>`
-                : b.progressText
-                  ? `
-                <div class="badge-progress-wrap" title="${b.progressText}">
-                  <div class="badge-progress-bar">
-                    <div class="badge-progress-fill" style="width: ${b.progressPercent || 0}%"></div>
-                  </div>
-                  <span class="badge-progress-text">${b.progressText}</span>
-                </div>
-              `
-                  : ""
-            }
-          </div>
-        </div>
-      `,
-        )
-        .join("")}
-    </div>
-  `;
+  elements.badgesView.replaceChildren(buildBadgesViewContent(document, badges));
 
   const gifts = store.get().receivedBookmarks || [];
   if (elements.tabGifts) {
@@ -6656,13 +6523,7 @@ function renderHerbarium() {
 
   if (elements.giftsView) {
     if (gifts.length === 0) {
-      elements.giftsView.innerHTML = `
-        <div class="empty-gifts-card">
-          <div class="empty-gifts-icon">📬</div>
-          <div class="empty-gifts-title">尚無書伴贈禮</div>
-          <p class="empty-gifts-desc">在連線自習室與同伴一同專注，完成專注後可將草木書籤空中贈送給彼此！</p>
-        </div>
-      `;
+      elements.giftsView.replaceChildren(buildEmptyGiftsCard(document));
     } else {
       // R7：贈禮內容來自同房的 P2P 對方，用 DOM＋textContent 組，不拼 innerHTML（舊資料也安全）
       elements.giftsView.replaceChildren(buildGiftsGrid(document, gifts, PLANT_BOTANICAL_SPECIES));
@@ -7342,11 +7203,7 @@ function checkSoundscapeUrlHash() {
   const shouldImport = window.confirm(`檢測到分享的「${name}」音景，是否立即匯入並套用？`);
   if (!shouldImport) return;
 
-  const normalizedTracks = {};
-  for (const [k, v] of Object.entries(decoded.tracks)) {
-    const num = Number(v);
-    normalizedTracks[k] = num > 1 ? Math.round((num / 100) * 100) / 100 : num;
-  }
+  const normalizedTracks = soundscapeTracksToRatios(decoded.tracks);
 
   const newPreset = {
     id: crypto.randomUUID(),

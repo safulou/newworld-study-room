@@ -5,6 +5,7 @@ import {
   SOUNDSCAPE_PRESETS,
   encodeSoundscapeCode,
   decodeSoundscapeCode,
+  soundscapeTracksToRatios,
   ACOUSTIC_PRESETS,
   DISTANCE_MODELS,
   SURFACE_MATERIALS,
@@ -1036,6 +1037,66 @@ describe("AmbientSoundscapeManager", () => {
 
       manager.setProximityEffect(true);
       expect(manager.isProximityEffect()).toBe(true);
+    });
+  });
+
+  describe("soundscape share code boundary validation and compatibility", () => {
+    const toShareCode = (obj) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(obj));
+      let bin = "";
+      bytes.forEach((b) => {
+        bin += String.fromCharCode(b);
+      });
+      return "sc_" + btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    };
+
+    it("preserves 1% track volume across re-encoding and preserves decimal EQ values", () => {
+      const code1 = encodeSoundscapeCode({
+        name: "微雨",
+        tracks: { rain: 0.01 },
+        eq: ACOUSTIC_PRESETS.cabin.eq,
+      });
+      const dec1 = decodeSoundscapeCode(code1);
+      expect(dec1).not.toBeNull();
+      expect(dec1.tracks.rain).toBe(1);
+      expect(soundscapeTracksToRatios(dec1.tracks)).toEqual({ rain: 0.01 });
+      expect(dec1.eq).toEqual(ACOUSTIC_PRESETS.cabin.eq);
+
+      // Re-encoding decoded preset must keep 1% as 1 (never amplify to 100)
+      const code2 = encodeSoundscapeCode(dec1);
+      const dec2 = decodeSoundscapeCode(code2);
+      expect(dec2).not.toBeNull();
+      expect(dec2.tracks.rain).toBe(1);
+      expect(dec2.eq).toEqual(ACOUSTIC_PRESETS.cabin.eq);
+    });
+
+    it("rejects non-numeric and NaN payloads in tracks, pans, coordinates, eq, and reverb", () => {
+      expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, eq: { b: "bad" } }))).toBeNull();
+      expect(
+        decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, rv: { p: "cabin", w: "bad" } })),
+      ).toBeNull();
+      expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: "50" } }))).toBeNull();
+      expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, p: { rain: "bad" } }))).toBeNull();
+      expect(
+        decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, cd: { rain: ["bad", 0.5] } })),
+      ).toBeNull();
+      expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, eq: { b: null } }))).toBeNull();
+    });
+
+    it("remains backward compatible with legacy sc_ share codes", () => {
+      const legacyCode = toShareCode({
+        n: "舊版雨林",
+        t: { rain: 45, campfire: 1 },
+        p: { rain: -0.4 },
+      });
+      const decoded = decodeSoundscapeCode(legacyCode);
+      expect(decoded).not.toBeNull();
+      expect(decoded.name).toBe("舊版雨林");
+      expect(decoded.tracks).toEqual({ rain: 45, campfire: 1 });
+      expect(decoded.pans).toEqual({ rain: -0.4 });
+      expect(decoded.eq).toBeNull();
+      expect(decoded.reverb).toBeNull();
+      expect(decoded.orbitingBreeze).toBe(false);
     });
   });
 });
