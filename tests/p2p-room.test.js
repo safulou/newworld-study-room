@@ -411,3 +411,404 @@ describe("R7：收到的贈禮／回謝先清過才交給畫面和轉送", () =>
     expect(room.broadcast.mock.calls[0][0].gratitude).toEqual(seen[0]);
   });
 });
+
+describe("P2P 訊息型別白名單驗證與乾淨物件重建", () => {
+  const createHostRoom = () => {
+    const room = new P2PRoom({ getSnapshot: () => ({ tips: [] }) });
+    room.role = "host";
+    room.selfId = "host-1";
+    room.broadcast = vi.fn();
+    room.send = vi.fn();
+    return room;
+  };
+
+  it("peer-reaction：拒收非白名單表情與超長暱稱，合法訊息僅派送與轉送乾淨欄位", () => {
+    const room = createHostRoom();
+    const seen = [];
+    room.addEventListener("peer-reaction", (e) => seen.push(e.detail));
+
+    room.handleMessage(
+      { version: 2, type: "peer-reaction", emoji: "<img src=x>", by: "A".repeat(200) },
+      { peer: "peer-1" },
+    );
+    room.handleMessage({ version: 2, type: "peer-reaction", emoji: "🔥", by: "" }, { peer: "peer-1" });
+    expect(seen).toHaveLength(0);
+    expect(room.broadcast).not.toHaveBeenCalled();
+
+    room.handleMessage(
+      { version: 2, type: "peer-reaction", emoji: "🔥", by: "小森", timestamp: 12345, extra: "drop-me" },
+      { peer: "peer-1" },
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual({
+      type: "peer-reaction",
+      version: 2,
+      emoji: "🔥",
+      by: "小森",
+      timestamp: 12345,
+    });
+    expect(seen[0]).not.toHaveProperty("extra");
+    expect(room.broadcast.mock.calls[0][0]).toEqual(seen[0]);
+  });
+
+  it("peer-celebrate：拒收非法 kind 或無效暱稱，合法訊息移除多餘欄位", () => {
+    const room = createHostRoom();
+    const seen = [];
+    room.addEventListener("peer-celebrate", (e) => seen.push(e.detail));
+
+    room.handleMessage({ version: 2, type: "peer-celebrate", kind: "unknown", by: "夥伴" }, { peer: "peer-1" });
+    room.handleMessage({ version: 2, type: "peer-celebrate", kind: "clap", by: "B".repeat(30) }, { peer: "peer-1" });
+    expect(seen).toHaveLength(0);
+    expect(room.broadcast).not.toHaveBeenCalled();
+
+    room.handleMessage(
+      { version: 2, type: "peer-celebrate", kind: "tea", by: "旅人", timestamp: 222, injected: true },
+      { peer: "peer-1" },
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual({
+      type: "peer-celebrate",
+      version: 2,
+      kind: "tea",
+      by: "旅人",
+      timestamp: 222,
+    });
+    expect(seen[0]).not.toHaveProperty("injected");
+    expect(room.broadcast.mock.calls[0][0]).toEqual(seen[0]);
+  });
+
+  it("soundscape-sync：嚴格檢查軌道白名單與有限數值區間，拒收未知鍵並重建乾淨物件", () => {
+    const room = createHostRoom();
+    const seen = [];
+    room.addEventListener("soundscape-sync", (e) => seen.push(e.detail));
+
+    // Unknown track key
+    room.handleMessage(
+      { version: 2, type: "soundscape-sync", by: "host", tracks: { 'rain"><span id=x>': 0.5 } },
+      { peer: "peer-1" },
+    );
+    // Out-of-range volume / non-finite values
+    room.handleMessage(
+      { version: 2, type: "soundscape-sync", by: "host", tracks: { rain: 5 } },
+      { peer: "peer-1" },
+    );
+    room.handleMessage(
+      { version: 2, type: "soundscape-sync", by: "host", tracks: { rain: Number.NaN } },
+      { peer: "peer-1" },
+    );
+    // Invalid pan key / eq value / reverb preset
+    room.handleMessage(
+      { version: 2, type: "soundscape-sync", by: "host", tracks: { rain: 0.4 }, pans: { unknown_track: 0 } },
+      { peer: "peer-1" },
+    );
+    room.handleMessage(
+      {
+        version: 2,
+        type: "soundscape-sync",
+        by: "host",
+        tracks: { rain: 0.4 },
+        eq: { bass: "bad", mid: 0, treble: 0 },
+      },
+      { peer: "peer-1" },
+    );
+    room.handleMessage(
+      { version: 2, type: "soundscape-sync", by: "host", tracks: { rain: 0.4 }, reverb: { preset: "evil", wet: 0.2 } },
+      { peer: "peer-1" },
+    );
+    expect(seen).toHaveLength(0);
+    expect(room.broadcast).not.toHaveBeenCalled();
+
+    // Valid soundscape-sync strips extra fields
+    room.handleMessage(
+      {
+        version: 2,
+        type: "soundscape-sync",
+        by: "房主",
+        name: "雨夜自習",
+        tracks: { rain: 0.6, campfire: 0.25 },
+        pans: { rain: -0.3 },
+        coordinates: { rain: { x: -0.3, y: 0.5, extra: 9 } },
+        distanceDamping: true,
+        eq: { bass: 2, mid: 0, treble: -1, extra: 1 },
+        reverb: { preset: "cabin", wet: 0.2, extra: 1 },
+        timestamp: 333,
+        extraTop: "strip",
+      },
+      { peer: "peer-1" },
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual({
+      type: "soundscape-sync",
+      version: 2,
+      by: "房主",
+      name: "雨夜自習",
+      tracks: { rain: 0.6, campfire: 0.25 },
+      pans: { rain: -0.3 },
+      coordinates: { rain: { x: -0.3, y: 0.5 } },
+      distanceDamping: true,
+      eq: { bass: 2, mid: 0, treble: -1 },
+      reverb: { preset: "cabin", wet: 0.2 },
+      timestamp: 333,
+    });
+    expect(seen[0]).not.toHaveProperty("extraTop");
+    expect(room.broadcast.mock.calls[0][0]).toEqual(seen[0]);
+  });
+
+  it("migration-data：拒收無效 bundle 與非法目標 ID，僅派送與轉送清洗後白名單欄位", () => {
+    const room = createHostRoom();
+    const targetConn = { peer: "peer-2", open: true };
+    room.connections.set("peer-2", targetConn);
+    const seen = [];
+    room.addEventListener("migration-data", (e) => seen.push(e.detail));
+
+    room.handleMessage({ version: 2, type: "migration-data", bundle: { app: "other" } }, { peer: "peer-1" });
+    room.handleMessage(
+      { version: 2, type: "migration-data", bundle: { app: "newworld-study-room" }, targetPeerId: "../bad" },
+      { peer: "peer-1" },
+    );
+    expect(seen).toHaveLength(0);
+    expect(room.send).not.toHaveBeenCalled();
+
+    room.handleMessage(
+      {
+        version: 2,
+        type: "migration-data",
+        targetPeerId: "peer-2",
+        fromPeerId: "spoofed-peer",
+        timestamp: 444,
+        extra: "strip",
+        bundle: {
+          app: "newworld-study-room",
+          extraRoot: 1,
+          profile: { nickname: "Alice\u0007", minutes: 25, evilProp: "x" },
+          tasks: [
+            { id: "t1", title: "讀書\u202E筆記", completed: false, targetPomodoros: 3, extra: 1 },
+            { id: "", title: "invalid-no-id" },
+          ],
+          history: [
+            {
+              id: "h1",
+              date: "2026-11-29",
+              timestamp: "2026-11-29T02:00:00.000Z",
+              durationMinutes: 25,
+              plantHarvested: "rose",
+              category: "read",
+              rating: "flow",
+              taskTitle: "章節筆記",
+              note: "心得\u0000內容",
+              extra: "strip",
+            },
+          ],
+        },
+      },
+      { peer: "peer-1" },
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0].fromPeerId).toBe("peer-1");
+    expect(seen[0].targetPeerId).toBe("peer-2");
+    expect(seen[0]).not.toHaveProperty("extra");
+    expect(seen[0].bundle).not.toHaveProperty("extraRoot");
+    expect(seen[0].bundle.profile).not.toHaveProperty("evilProp");
+    expect(seen[0].bundle.profile.nickname).toBe("Alice");
+    expect(seen[0].bundle.tasks).toHaveLength(1);
+    expect(seen[0].bundle.tasks[0].title).toBe("讀書筆記");
+    expect(seen[0].bundle.tasks[0]).not.toHaveProperty("extra");
+    expect(seen[0].bundle.history[0].note).toBe("心得內容");
+    expect(seen[0].bundle.history[0]).not.toHaveProperty("extra");
+    expect(room.send).toHaveBeenCalledWith(targetConn, seen[0]);
+  });
+
+  it("peer-interaction / weather-sync / timer-sync / bookmark-gift 均重建乾淨物件不轉傳多餘欄位", () => {
+    const hostRoom = createHostRoom();
+    const interactions = [];
+    const weathers = [];
+    hostRoom.addEventListener("peer-interaction", (e) => interactions.push(e.detail));
+    hostRoom.addEventListener("weather-sync", (e) => weathers.push(e.detail));
+
+    hostRoom.handleMessage(
+      { version: 2, type: "peer-interaction", action: "clink", by: "小森", timestamp: 500, extra: 1 },
+      { peer: "peer-1" },
+    );
+    expect(interactions[0]).toEqual({
+      type: "peer-interaction",
+      version: 2,
+      action: "clink",
+      by: "小森",
+      timestamp: 500,
+    });
+    expect(hostRoom.broadcast.mock.calls[0][0]).toEqual(interactions[0]);
+
+    hostRoom.handleMessage(
+      { version: 2, type: "weather-sync", mode: "rain", by: "房主", timestamp: 600, extra: 2 },
+      { peer: "peer-1" },
+    );
+    expect(weathers[0]).toEqual({ type: "weather-sync", version: 2, mode: "rain", by: "房主", timestamp: 600 });
+    expect(hostRoom.broadcast.mock.calls[1][0]).toEqual(weathers[0]);
+
+    hostRoom.handleMessage(
+      {
+        version: 2,
+        type: "bookmark-gift",
+        extraTop: 3,
+        bookmark: { plantKey: "rose", senderNickname: "Alice" },
+      },
+      { peer: "peer-1" },
+    );
+    expect(hostRoom.broadcast.mock.calls[2][0]).not.toHaveProperty("extraTop");
+
+    const guestRoom = new P2PRoom({ getSnapshot: () => ({ tips: [] }) });
+    guestRoom.role = "guest";
+    const timers = [];
+    guestRoom.addEventListener("timer-sync", (e) => timers.push(e.detail));
+    guestRoom.handleMessage(
+      {
+        version: 2,
+        type: "timer-sync",
+        mode: "focus",
+        remaining: 900,
+        isRunning: true,
+        cycleRound: 2,
+        timestamp: 700,
+        extra: 4,
+      },
+      { peer: "host-1" },
+    );
+    expect(timers[0]).toEqual({
+      type: "timer-sync",
+      version: 2,
+      mode: "focus",
+      remaining: 900,
+      isRunning: true,
+      cycleRound: 2,
+      timestamp: 700,
+    });
+  });
+
+  it("peer-status 與 bookmark-gratitude：陣列型別 plant／plantKey 不得繞過字串檢查", () => {
+    const hostRoom = createHostRoom();
+    const statuses = [];
+    const gratitudes = [];
+    hostRoom.addEventListener("peer-status", (e) => statuses.push(e.detail));
+    hostRoom.addEventListener("bookmark-gratitude", (e) => gratitudes.push(e.detail));
+
+    hostRoom.handleMessage(
+      { version: 2, type: "peer-status", by: "Alice", status: "focusing", plant: ["rose"] },
+      { peer: "peer-1" },
+    );
+    expect(statuses).toHaveLength(1);
+    expect(typeof statuses[0].plant).toBe("string");
+    expect(Array.isArray(statuses[0].plant)).toBe(false);
+    expect(statuses[0].plant).toBe("rose");
+    expect(typeof hostRoom.broadcast.mock.calls[0][0].plant).toBe("string");
+
+    hostRoom.handleMessage(
+      {
+        version: 2,
+        type: "bookmark-gratitude",
+        gratitude: { senderNickname: "Alice", plantKey: ["rose"], replyMessage: ["hi"] },
+      },
+      { peer: "peer-1" },
+    );
+    expect(gratitudes).toHaveLength(1);
+    expect(typeof gratitudes[0].plantKey).toBe("string");
+    expect(Array.isArray(gratitudes[0].plantKey)).toBe(false);
+    expect(gratitudes[0].plantKey).toBe("");
+    expect(gratitudes[0].replyMessage).toBe("");
+    expect(hostRoom.broadcast.mock.calls[1][0].gratitude).toEqual(gratitudes[0]);
+  });
+
+  it("tip／snapshot：createdAt 只接受有限數值，拒收 null／空字串／false／空陣列／數字字串／NaN", () => {
+    const invalidValues = [null, "", false, [], "123", Number.NaN, Number.POSITIVE_INFINITY];
+    for (const bad of invalidValues) {
+      expect(p2pInternals.isTip({ id: "t1", by: "A", text: "加油", createdAt: bad })).toBe(false);
+    }
+
+    const hostRoom = createHostRoom();
+    const hostTips = [];
+    hostRoom.addEventListener("tip", (e) => hostTips.push(e.detail));
+    for (const bad of invalidValues) {
+      hostRoom.handleMessage(
+        { version: 2, type: "tip", tip: { id: "t-bad", by: "A", text: "加油", createdAt: bad } },
+        { peer: "peer-1" },
+      );
+    }
+    expect(hostTips).toHaveLength(0);
+    expect(hostRoom.broadcast).not.toHaveBeenCalled();
+
+    const guestRoom = new P2PRoom({ getSnapshot: () => ({ tips: [] }) });
+    guestRoom.role = "guest";
+    const snapshots = [];
+    guestRoom.addEventListener("snapshot", (e) => snapshots.push(e.detail));
+    guestRoom.handleMessage(
+      {
+        version: 2,
+        type: "snapshot",
+        roomName: "自習室",
+        tips: [
+          ...invalidValues.map((bad, idx) => ({ id: `bad-${idx}`, by: "A", text: "無效", createdAt: bad })),
+          { id: "ok-1", by: "A", text: "有效", createdAt: 1000 },
+        ],
+      },
+      { peer: "host-1" },
+    );
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].tips).toEqual([{ id: "ok-1", by: "A", text: "有效", createdAt: 1000 }]);
+  });
+
+  it("presence：count 只接受有限數值，拒收數字字串與非數值", () => {
+    const guestRoom = new P2PRoom({ getSnapshot: () => ({ tips: [] }) });
+    guestRoom.role = "guest";
+    const counts = [];
+    guestRoom.addEventListener("presence", (e) => counts.push(e.detail));
+
+    for (const bad of ["3", null, "", false, [], Number.NaN, Number.POSITIVE_INFINITY]) {
+      guestRoom.handleMessage({ version: 2, type: "presence", count: bad }, { peer: "host-1" });
+    }
+    expect(counts).toHaveLength(0);
+
+    guestRoom.handleMessage({ version: 2, type: "presence", count: 3 }, { peer: "host-1" });
+    expect(counts).toEqual([3]);
+  });
+
+  it("peer-status：herbariumStats.isMaster 只接受布林或省略，拒收字串與非布林", () => {
+    for (const bad of ["false", "true", 1, 0, null, []]) {
+      expect(
+        p2pInternals.isPeerStatus({
+          type: "peer-status",
+          by: "Alice",
+          status: "focusing",
+          herbariumStats: { harvests: 5, badges: 3, isMaster: bad },
+        }),
+      ).toBe(false);
+    }
+
+    const hostRoom = createHostRoom();
+    const statuses = [];
+    hostRoom.addEventListener("peer-status", (e) => statuses.push(e.detail));
+    hostRoom.handleMessage(
+      {
+        version: 2,
+        type: "peer-status",
+        by: "Alice",
+        status: "focusing",
+        herbariumStats: { harvests: 5, badges: 3, isMaster: "false" },
+      },
+      { peer: "peer-1" },
+    );
+    expect(statuses).toHaveLength(0);
+    expect(hostRoom.broadcast).not.toHaveBeenCalled();
+
+    hostRoom.handleMessage(
+      {
+        version: 2,
+        type: "peer-status",
+        by: "Alice",
+        status: "focusing",
+        herbariumStats: { harvests: 5, badges: 3 },
+      },
+      { peer: "peer-1" },
+    );
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0].herbariumStats).toEqual({ harvests: 5, badges: 3, isMaster: false });
+  });
+});
