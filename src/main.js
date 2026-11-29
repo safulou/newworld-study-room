@@ -80,6 +80,7 @@ import {
   ACOUSTIC_PRESETS,
   encodeSoundscapeCode,
   decodeSoundscapeCode,
+  soundscapeTracksToRatios,
 } from "./services/ambient-sound.js";
 import { BackgroundMusic } from "./services/background-music.js";
 import { CompanionSoundManager } from "./services/companion-sound.js";
@@ -4025,11 +4026,7 @@ function handleImportSoundscape(rawInput) {
   if (inputName === null) return;
   const finalName = (inputName.trim() || defaultName).slice(0, 16);
 
-  const normalizedTracks = {};
-  for (const [k, v] of Object.entries(decoded.tracks)) {
-    const num = Number(v);
-    normalizedTracks[k] = num > 1 ? Math.round((num / 100) * 100) / 100 : num;
-  }
+  const normalizedTracks = soundscapeTracksToRatios(decoded.tracks);
 
   const newPreset = {
     id: crypto.randomUUID(),
@@ -7206,11 +7203,7 @@ function checkSoundscapeUrlHash() {
   const shouldImport = window.confirm(`檢測到分享的「${name}」音景，是否立即匯入並套用？`);
   if (!shouldImport) return;
 
-  const normalizedTracks = {};
-  for (const [k, v] of Object.entries(decoded.tracks)) {
-    const num = Number(v);
-    normalizedTracks[k] = num > 1 ? Math.round((num / 100) * 100) / 100 : num;
-  }
+  const normalizedTracks = soundscapeTracksToRatios(decoded.tracks);
 
   const newPreset = {
     id: crypto.randomUUID(),
