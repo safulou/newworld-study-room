@@ -95,7 +95,7 @@ import {
 } from "./services/study-stats.js";
 import { TaskTracker } from "./services/task-tracker.js";
 import { FocusPosterGenerator } from "./services/poster-generator.js";
-import { renderQrToCanvas, downloadQrCanvas, copyQrCanvasToClipboard } from "./services/qr-generator.js";
+import { renderQrToCanvas, downloadQrCanvas, copyQrCanvasToClipboard } from "./services/qr-service.js";
 import { WeatherEngine } from "./services/weather-engine.js";
 import { createStore, AFFINITY_RANKS, getAffinityRank, AFFINITY_AURAS, getUnlockedAura } from "./state/store.js";
 
