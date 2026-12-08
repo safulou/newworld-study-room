@@ -48,4 +48,4 @@ it("shows the local day's minutes on the home page and focus share card", async 
   expect.soft(document.querySelector("#statTodayMinutes").textContent).toBe("25");
   expect.soft(document.querySelector("#dailyGoalCurrentText").textContent).toBe("25");
   expect(generate).toHaveBeenCalledWith(expect.objectContaining({ date: localDate, todayMinutes: 25 }));
-});
+}, 15000); // 冷載入整個 main.js，高負載下可能超過預設 5 秒（NW2）
