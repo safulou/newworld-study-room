@@ -590,10 +590,17 @@ describe("StudyStatsManager Service", () => {
       const migrated = new StudyStatsManager(mockStorage);
       expect.soft(migrated.getTodaySessions()).toEqual([{ ...legacyEntry, date: localDate }]);
       expect.soft(migrated.getDailyGoalProgress().todayMinutes).toBe(25);
-      expect.soft(migrated.getHeatmapData(7).slice(-2).map(({ date, minutes }) => [date, minutes])).toEqual([
-        [previousDate, 0],
-        [localDate, 25],
-      ]);
+      expect
+        .soft(
+          migrated
+            .getHeatmapData(7)
+            .slice(-2)
+            .map(({ date, minutes }) => [date, minutes]),
+        )
+        .toEqual([
+          [previousDate, 0],
+          [localDate, 25],
+        ]);
       expect(write).toHaveBeenCalledTimes(1);
       expect(new StudyStatsManager(mockStorage).history).toEqual(migrated.history);
       expect(write).toHaveBeenCalledTimes(1);
