@@ -203,7 +203,7 @@ describe("safe-render：輸入驗證、資料清洗與純文字 DOM 建立", () 
     expect(cleaned.history.map((h) => h.durationMinutes)).toEqual([25, 25, 25, 25]);
   });
 
-  it("sanitizeMigrationBundle：tasks[].completed 僅接受真布林，字串 \"false\" 與非布林一律拒收", () => {
+  it('sanitizeMigrationBundle：tasks[].completed 僅接受真布林，字串 "false" 與非布林一律拒收', () => {
     const cleaned = sanitizeMigrationBundle({
       app: "newworld-study-room",
       tasks: [

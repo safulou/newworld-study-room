@@ -488,10 +488,7 @@ describe("P2P 訊息型別白名單驗證與乾淨物件重建", () => {
       { peer: "peer-1" },
     );
     // Out-of-range volume / non-finite values
-    room.handleMessage(
-      { version: 2, type: "soundscape-sync", by: "host", tracks: { rain: 5 } },
-      { peer: "peer-1" },
-    );
+    room.handleMessage({ version: 2, type: "soundscape-sync", by: "host", tracks: { rain: 5 } }, { peer: "peer-1" });
     room.handleMessage(
       { version: 2, type: "soundscape-sync", by: "host", tracks: { rain: Number.NaN } },
       { peer: "peer-1" },

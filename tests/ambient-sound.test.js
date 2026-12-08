@@ -1072,14 +1072,10 @@ describe("AmbientSoundscapeManager", () => {
 
     it("rejects non-numeric and NaN payloads in tracks, pans, coordinates, eq, and reverb", () => {
       expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, eq: { b: "bad" } }))).toBeNull();
-      expect(
-        decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, rv: { p: "cabin", w: "bad" } })),
-      ).toBeNull();
+      expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, rv: { p: "cabin", w: "bad" } }))).toBeNull();
       expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: "50" } }))).toBeNull();
       expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, p: { rain: "bad" } }))).toBeNull();
-      expect(
-        decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, cd: { rain: ["bad", 0.5] } })),
-      ).toBeNull();
+      expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, cd: { rain: ["bad", 0.5] } }))).toBeNull();
       expect(decodeSoundscapeCode(toShareCode({ n: "x", t: { rain: 50 }, eq: { b: null } }))).toBeNull();
     });
 

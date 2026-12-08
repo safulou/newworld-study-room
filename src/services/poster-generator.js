@@ -910,8 +910,7 @@ export class FocusPosterGenerator {
         }
         if (code >= 0xdc00 && code <= 0xdfff) continue;
         const isAllowedControl = code === 0x09 || code === 0x0a || code === 0x0d;
-        const isForbidden =
-          (code < 0x20 && !isAllowedControl) || code === 0x7f || code === 0xfffe || code === 0xffff;
+        const isForbidden = (code < 0x20 && !isAllowedControl) || code === 0x7f || code === 0xfffe || code === 0xffff;
         if (isForbidden) continue;
         cleaned += raw[i];
       }
