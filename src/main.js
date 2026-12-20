@@ -85,6 +85,7 @@ import {
 import { BackgroundMusic } from "./services/background-music.js";
 import { CompanionSoundManager } from "./services/companion-sound.js";
 import { createCompanionAsset } from "./services/doll-generation.js";
+import { FocusTabs } from "./services/focus-tabs.js";
 import { FocusTimer, SPRINT_PRESETS } from "./services/focus-timer.js";
 import { LofiGenerator } from "./services/lofi-generator.js";
 import { NotificationManager } from "./services/notification-manager.js";
@@ -575,6 +576,7 @@ const store = createStore({
   includeStarterTips: !initialHostId,
   migrateLegacy: !initialHostId,
 });
+let focusTabs;
 const timer = new FocusTimer(store.get().minutes);
 timer.setBreakDurations({
   shortBreak: store.get().shortBreakMinutes || 5,
@@ -583,8 +585,14 @@ timer.setBreakDurations({
 const music = new BackgroundMusic(store.get().musicVolume);
 const ambientSound = new AmbientSoundscapeManager();
 const lofiGenerator = new LofiGenerator();
-const taskTracker = new TaskTracker();
-const studyStats = new StudyStatsManager();
+let focusStorage = null;
+try {
+  focusStorage = window.localStorage;
+} catch {
+  // 禁用儲存時仍允許本頁倒數。
+}
+const taskTracker = new TaskTracker(focusStorage);
+const studyStats = new StudyStatsManager(focusStorage);
 const companionSound = new CompanionSoundManager(0.4);
 const notificationManager = new NotificationManager({ baseTitle: "NewWorld Study Room" });
 const weatherEngine = new WeatherEngine(elements.windowRain);
@@ -1947,7 +1955,7 @@ function applyCurrentAura() {
 }
 
 function updateCoFocusResonanceState() {
-  const isFocusing = timer.mode === "focus" && timer.isRunning;
+  const isFocusing = timer.mode === "focus" && timer.running;
   const focusingCount = p2p?.getFocusingPeerCount?.() || 0;
   const shouldBeActive = Boolean(isFocusing && focusingCount > 0);
 
@@ -2139,11 +2147,12 @@ function updateTimerModeUI(mode, cycleRound) {
 }
 
 function broadcastTimerSyncIfHost() {
+  if (timer.isOwner === false) return;
   if (p2p && p2p.role === "host") {
     p2p.sendTimerSync({
       mode: timer.mode,
       remaining: timer.remaining,
-      isRunning: Boolean(timer.interval),
+      isRunning: timer.running,
       cycleRound: timer.cycleRound,
     });
   }
@@ -2165,7 +2174,7 @@ function bindTimer() {
     elements.timer.classList.toggle("final-stretch", timer.mode === "focus" && event.detail <= 60 && event.detail > 0);
     notificationManager.updateTitle({
       remaining: event.detail,
-      isRunning: true,
+      isRunning: timer.running,
       totalSeconds: timer.minutes * 60,
     });
     viewer?.setFocusProgress?.(timer.getProgress());
@@ -2175,7 +2184,7 @@ function bindTimer() {
       elements.timerPendulumIndicator.classList.toggle("swing-left", tickPhase);
       elements.timerPendulumIndicator.classList.toggle("swing-right", !tickPhase);
     }
-    if (timer.mode === "focus" && timer.interval && store.get().clockworkTickSound !== "off") {
+    if (timer.mode === "focus" && timer.running && timer.isOwner && store.get().clockworkTickSound !== "off") {
       companionSound.playClockworkTick({
         isTock: tickPhase,
         mode: store.get().clockworkTickSound,
@@ -2183,7 +2192,7 @@ function bindTimer() {
       });
     }
 
-    if (timer.mode === "focus" && store.get().windDownAlert) {
+    if (timer.isOwner && timer.mode === "focus" && store.get().windDownAlert) {
       if ((event.detail === 180 || event.detail === 60) && lastWindDownPlayedSec !== event.detail) {
         lastWindDownPlayedSec = event.detail;
         companionSound.playWindDownChime();
@@ -2194,7 +2203,7 @@ function bindTimer() {
 
     // Periodic book page-turn micro-interaction during focus (every 120s of focused study)
     const elapsedSeconds = timer.minutes * 60 - event.detail;
-    if (timer.mode === "focus" && timer.interval && elapsedSeconds > 0 && elapsedSeconds % 120 === 0) {
+    if (timer.mode === "focus" && timer.running && timer.isOwner && elapsedSeconds > 0 && elapsedSeconds % 120 === 0) {
       if (viewer?.triggerPageTurn) {
         viewer.triggerPageTurn();
         companionSound.playPageTurnRustle();
@@ -2297,7 +2306,13 @@ function bindTimer() {
     }
   });
 
-  timer.addEventListener("complete", () => {
+  timer.addEventListener("complete", (event) => {
+    const sessionId = event.detail.sessionId;
+    if (sessionId && timer.mode === "focus") {
+      studyStats.history = studyStats.loadHistory();
+      if (studyStats.history.some((entry) => entry.id === sessionId)) return;
+      taskTracker.tasks = taskTracker.loadTasks();
+    }
     notificationManager.updateTitle({ isCompleted: true });
     elements.timer.classList.remove("paused", "final-stretch");
     elements.timerPendulumIndicator?.classList.remove("swing-left", "swing-right");
@@ -2323,7 +2338,8 @@ function bindTimer() {
       const goalMins = store.get().dailyGoalMinutes || 100;
       const prevGoal = studyStats.getDailyGoalProgress(goalMins);
       const recorded = studyStats.recordSession({
-        durationMinutes: timer.focusMinutes,
+        sessionId,
+        durationMinutes: timer.minutes,
         plantHarvested: store.get().plantType,
         taskId: completedTaskId,
         category: store.get().focusCategory || "dev",
@@ -2380,8 +2396,10 @@ function bindTimer() {
     }
 
     if (store.get().flowAutopilot) {
+      const revision = focusTabs.revision;
       window.setTimeout(() => {
-        timer.start();
+        if (revision !== focusTabs.revision) return;
+        focusTabs.run("start", undefined, revision);
         showToast("🚀 心流自動巡航：已自動開啟下一輪計時");
       }, 1200);
     }
@@ -2393,7 +2411,7 @@ function bindTimer() {
     pill.addEventListener("click", () => {
       const mode = pill.getAttribute("data-mode");
       if (mode && mode !== timer.mode) {
-        timer.setMode(mode);
+        focusTabs.run("setMode", mode);
         if (mode === "focus") {
           showCompanionBubble(`切換至專注模式（${timer.focusMinutes} 分鐘）🎯`, 2500);
         } else if (mode === "shortBreak") {
@@ -2405,9 +2423,9 @@ function bindTimer() {
     });
   });
 
-  elements.toggleTimer.addEventListener("click", () => timer.toggle());
+  elements.toggleTimer.addEventListener("click", () => focusTabs.run("toggle"));
   elements.resetTimer.addEventListener("click", () => {
-    timer.reset();
+    focusTabs.run("reset");
     elements.timer.classList.remove("paused", "final-stretch");
     elements.timerPendulumIndicator?.classList.remove("swing-left", "swing-right");
     if (store.get().audioDuckingOnPause) {
@@ -2460,12 +2478,7 @@ function showSmartBreakSuggestion(lastSession = null) {
 function bindSmartBreak() {
   elements.btnApplySmartBreak?.addEventListener("click", () => {
     store.update({ shortBreakMinutes: currentSmartBreakMinutes });
-    timer.shortBreakMinutes = currentSmartBreakMinutes;
-    if (timer.mode === "shortBreak") {
-      timer.remaining = currentSmartBreakMinutes * 60;
-      timer.minutes = currentSmartBreakMinutes;
-      timer.emitTick();
-    }
+    focusTabs.run("setBreakDurations", { shortBreak: currentSmartBreakMinutes, longBreak: timer.longBreakMinutes });
     if (elements.smartBreakSuggestion) {
       elements.smartBreakSuggestion.hidden = true;
     }
@@ -5225,7 +5238,7 @@ function bindSprintPresets() {
       const currentPreset = store.get().sprintPreset;
       if (currentPreset === presetKey) return;
 
-      timer.applySprintPreset(presetKey);
+      focusTabs.run("applySprintPreset", presetKey);
       store.update({
         sprintPreset: presetKey,
         minutes: preset.focus,
@@ -5474,12 +5487,12 @@ function bindSettings() {
   elements.minutes.addEventListener("change", () => {
     const minutes = Math.max(5, Math.min(120, Number(elements.minutes.value) || 25));
     store.update({ minutes });
-    timer.setMinutes(minutes);
+    focusTabs.run("setMinutes", minutes);
   });
   elements.shortBreakMinutes?.addEventListener("change", () => {
     const shortBreakMinutes = Math.max(1, Math.min(30, Number(elements.shortBreakMinutes.value) || 5));
     store.update({ shortBreakMinutes });
-    timer.setBreakDurations({
+    focusTabs.run("setBreakDurations", {
       shortBreak: shortBreakMinutes,
       longBreak: store.get().longBreakMinutes || 15,
     });
@@ -5488,7 +5501,7 @@ function bindSettings() {
   elements.longBreakMinutes?.addEventListener("change", () => {
     const longBreakMinutes = Math.max(5, Math.min(60, Number(elements.longBreakMinutes.value) || 15));
     store.update({ longBreakMinutes });
-    timer.setBreakDurations({
+    focusTabs.run("setBreakDurations", {
       shortBreak: store.get().shortBreakMinutes || 5,
       longBreak: longBreakMinutes,
     });
@@ -5822,7 +5835,7 @@ async function startP2P() {
   p2p.addEventListener("network-error", (event) => showToast(event.detail));
   p2p.addEventListener("timer-sync", (event) => {
     if (store.get().syncWithHostTimer && p2p.role === "guest") {
-      timer.syncState(event.detail);
+      focusTabs.run("syncState", event.detail);
       updateTimerModeUI(event.detail.mode, event.detail.cycleRound);
     }
   });
@@ -6423,7 +6436,7 @@ function startFlowFromRitual() {
     if (elements.zenIntentionText) elements.zenIntentionText.textContent = `當前意圖：${intention}`;
   }
   if (!timer.running) {
-    timer.start();
+    focusTabs.run("start");
   }
   viewer?.triggerBounce();
   addAffinityExp(15, "靜心儀式");
@@ -7254,6 +7267,20 @@ function init() {
   bindAccessories();
   bindAtmosphere();
   bindTimer();
+  focusTabs = new FocusTabs(timer, {
+    warn: () => showToast("無法同步專注計時，已改為本頁倒數，不會記錄完成或發放獎勵。"),
+  });
+  focusTabs.bind();
+  window.addEventListener("storage", (event) => {
+    if (event.key === "newworld_study_stats_v1") {
+      studyStats.history = studyStats.loadHistory();
+      renderStats();
+    }
+    if (event.key === "newworld_study_tasks_v1") {
+      taskTracker.tasks = taskTracker.loadTasks();
+      renderTasks();
+    }
+  });
   bindFlowReflection();
   bindSmartBreak();
   bindMusic();

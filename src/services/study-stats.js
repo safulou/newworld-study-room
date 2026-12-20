@@ -73,6 +73,7 @@ export class StudyStatsManager {
   }
 
   recordSession({
+    sessionId,
     durationMinutes = 25,
     plantHarvested = "rose",
     taskId = null,
@@ -80,11 +81,16 @@ export class StudyStatsManager {
     rating = "flow",
     note = "",
   }) {
+    if (sessionId) {
+      if (this.storage) this.history = this.loadHistory();
+      const previous = this.history.find((item) => item.id === sessionId);
+      if (previous) return previous;
+    }
     const validCategory = FOCUS_CATEGORIES[category] ? category : "dev";
     const validRatings = ["flow", "steady", "warmup"];
     const nowDate = new Date();
     const entry = {
-      id: "session_" + crypto.randomUUID(),
+      id: sessionId || "session_" + crypto.randomUUID(),
       timestamp: nowDate.toISOString(),
       date: formatLocalDateKey(nowDate),
       durationMinutes,

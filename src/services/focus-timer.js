@@ -170,18 +170,33 @@ export class FocusTimer extends EventTarget {
       this.emitTick();
       if (this.remaining === 0) {
         this.pause();
-        this.dispatchEvent(
-          new CustomEvent("complete", {
-            detail: {
-              mode: this.mode,
-              cycleRound: this.cycleRound,
-              completedRounds: this.completedRounds,
-            },
-          }),
-        );
+        this.emitComplete();
       }
     }, 250);
     this.dispatchEvent(new CustomEvent("running", { detail: true }));
+  }
+
+  emitComplete(sessionId) {
+    const detail = { mode: this.mode, cycleRound: this.cycleRound, completedRounds: this.completedRounds, sessionId };
+    this.dispatchEvent(new CustomEvent("complete", { detail }));
+  }
+
+  get running() {
+    return this.sharedRunning ?? Boolean(this.interval);
+  }
+
+  displayShared(state, remaining, running, owner) {
+    const modeChanged =
+      this.mode !== state.mode || this.minutes !== state.minutes || this.cycleRound !== state.cycleRound;
+    const runningChanged = this.running !== running;
+    const tick = this.remaining !== remaining;
+    Object.assign(this, state);
+    this.remaining = remaining;
+    this.isOwner = owner;
+    this.sharedRunning = running;
+    if (modeChanged) this.emitModeChange();
+    if (tick || modeChanged || runningChanged) this.emitTick();
+    if (runningChanged || modeChanged) this.dispatchEvent(new CustomEvent("running", { detail: running }));
   }
 
   pause() {
