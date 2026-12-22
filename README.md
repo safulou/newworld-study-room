@@ -70,3 +70,11 @@ npm run dev
 - **密鑰不進前端與版控**：`TURN_KEY_ID` 與 `TURN_KEY_API_TOKEN` 僅供伺服端 Pages Function 讀取，絕不可加上 `VITE_` 前綴；`.dev.vars` 已忽略，但現行 `.gitignore` 未含 `.env`／`.env.local`，切勿誤將本機環境檔提交進 git
 - **變更前必過品質門檻**：修改程式碼後須通過 `npm run check`（Prettier 格式、ESLint、Vitest 單元測試、Vite 生產打包）
 - **遵守埠號登記（`SERVICE_REGISTRY.md`）**：本機開發固定 `5178`，預覽與 E2E 固定 `4173`（互斥）
+
+## 離線工具
+
+檢查 PWA 預快取清單、圖示與檔案容量，列出離線時可能缺少的資源。 可在指令後使用 -- --self-test 進行合成資料檢查。
+
+    npm run offline:check
+
+需要 Python 3.10 以上。輸出為 JSON，不啟動正式服務。
