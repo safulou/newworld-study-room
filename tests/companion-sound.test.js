@@ -39,7 +39,19 @@ describe("CompanionSoundManager", () => {
     expect(() => manager.playWindChime()).not.toThrow();
     expect(() => manager.playCompletionChime("fanfare")).not.toThrow();
     expect(() => manager.playCompletionChime("bowl")).not.toThrow();
-    expect(() => manager.playCompletionChime("wooden_fish")).not.toThrow();
+    vi.useFakeTimers();
+    const strikes = vi.spyOn(manager, "playWoodenFish");
+    try {
+      manager.playCompletionChime("wooden_fish");
+      expect(strikes).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(180);
+      expect(strikes).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(180);
+      expect(strikes).toHaveBeenCalledTimes(3);
+    } finally {
+      strikes.mockRestore();
+      vi.useRealTimers();
+    }
     expect(() => manager.playCompletionChime("wind_chime")).not.toThrow();
     expect(() => manager.playBreathingCue("inhale")).not.toThrow();
     expect(() => manager.playBreathingCue("hold")).not.toThrow();
