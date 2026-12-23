@@ -668,3 +668,14 @@ describe("StudyStatsManager Service", () => {
     });
   });
 });
+
+it("近七天單次中位數排除未來、無效和過期紀錄", () => {
+  const now = Date.UTC(2026, 1, 10);
+  const data = { history: [] };
+  const median = () => StudyStatsManager.prototype.getSessionMedian.call(data, now);
+  expect(median()).toBeNull();
+  data.history = [0, 5, 10, 15, 100].map((durationMinutes) => ({ timestamp: now, durationMinutes }));
+  data.history.push({ timestamp: now + 1, durationMinutes: 500 });
+  data.history.push({ timestamp: now - 8 * 86400000, durationMinutes: 500 });
+  expect(median()).toBe(12.5);
+});

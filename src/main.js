@@ -1139,7 +1139,9 @@ function renderWeeklyTrend() {
     elements.weeklyTrendDiffBadge.classList.toggle("negative", trend.diffPercent < 0);
   }
   if (elements.weeklyTrendStat) {
-    elements.weeklyTrendStat.textContent = `本週 ${trend.currentHours}h · 巔峰：${trend.mostProductiveDay}`;
+    const median = studyStats.getSessionMedian();
+    const typical = median === null ? "" : ` · 單次中位數 ${median} 分`;
+    elements.weeklyTrendStat.textContent = `近七天 ${trend.currentHours}h · 巔峰：${trend.mostProductiveDay}${typical}`;
   }
   if (elements.weeklyTrendFlowRate) {
     elements.weeklyTrendFlowRate.textContent = `🌊 心流率 ${trend.flowRate}%`;

@@ -635,6 +635,21 @@ export class StudyStatsManager {
     );
   }
 
+  getSessionMedian(now = Date.now()) {
+    const start = now - 7 * 86400000;
+    const values = this.history
+      .filter((row) => {
+        const time = new Date(row.timestamp).getTime();
+        return time >= start && time <= now;
+      })
+      .map((row) => row.durationMinutes)
+      .filter((minutes) => Number.isFinite(minutes) && minutes > 0)
+      .sort((a, b) => a - b);
+    if (!values.length) return null;
+    const mid = Math.floor(values.length / 2);
+    return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  }
+
   getExecutiveSummary() {
     return {
       totalSessions: this.history.length,
