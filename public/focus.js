@@ -55,6 +55,13 @@ function report() {
   const rows = Array.isArray(data) ? data : data?.history;
   need(Array.isArray(rows), "無法讀取自習紀錄");
   const now = new Date();
+  const previous = new Set();
+  let before = 0;
+  for (let i = 7; i < 14; i++) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    previous.add(localDay(d));
+  }
   const days = new Map();
   for (let i = 6; i >= 0; i--) {
     const d = new Date(now);
@@ -63,6 +70,8 @@ function report() {
   }
   const periods = { 凌晨: 0, 上午: 0, 下午: 0, 晚間: 0, 時段不明: 0 };
   for (const row of rows) {
+    if (previous.has(row?.date) && Number.isFinite(row.durationMinutes) && row.durationMinutes > 0)
+      before += row.durationMinutes;
     if (!days.has(row?.date) || !Number.isFinite(row.durationMinutes) || row.durationMinutes <= 0) continue;
     days.set(row.date, days.get(row.date) + row.durationMinutes);
     const h = new Date(row.timestamp).getHours();
@@ -75,6 +84,13 @@ function report() {
     left = number(value("left"), 1, 500);
   need(Number.isInteger(left), "請填整數次數");
   const remain = Math.max(0, goal - week);
+  const diff = total(values) - Math.round(before);
+  const activity = box("前七天 " + Math.round(before) + " 分鐘");
+  el(
+    "p",
+    "較前七天 " + (diff >= 0 ? "+" : "") + diff + " 分鐘 · 近七天活躍 " + values.filter((v) => v > 0).length + " 天",
+    activity,
+  );
   const p = box("本週累積 " + week + " 分鐘");
   el("p", remain ? "尚需 " + remain + " 分鐘，每次安排 " + Math.ceil(remain / left) + " 分鐘" : "本週目標已達成", p);
   table(box("近七天共 " + total(values) + " 分鐘"), ["日期", "分鐘"], [...days]);
