@@ -98,3 +98,36 @@ function report() {
 }
 $("go").onclick = () => guard(report);
 guard(report);
+
+const estimate = el("button", "按近期時長規劃", $("panel"));
+estimate.id = "estimate";
+estimate.onclick = () =>
+  guard(() => {
+    const data = JSON.parse(localStorage.getItem("newworld_study_stats_v1") || "[]");
+    const history = Array.isArray(data) ? data : data?.history;
+    need(Array.isArray(history), "無法讀取紀錄");
+    const now = new Date();
+    const dates = [];
+    for (let i = 0; i < 14; i++) {
+      const day = new Date(now);
+      day.setDate(day.getDate() - i);
+      dates.push(localDay(day));
+    }
+    const recent = history.filter(
+      (x) => dates.includes(x?.date) && Number.isFinite(x.durationMinutes) && x.durationMinutes > 0,
+    );
+    need(recent.length, "需要近十四天的自習紀錄");
+    const lengths = recent.map((x) => x.durationMinutes).sort((a, b) => a - b);
+    const middle = Math.floor(lengths.length / 2);
+    const typical = (lengths[middle] + lengths[Math.floor((lengths.length - 1) / 2)]) / 2;
+    const week = dates.slice(0, now.getDay() || 7);
+    const done = Math.round(recent.filter((x) => week.includes(x.date)).reduce((s, x) => s + x.durationMinutes, 0));
+    const left = Math.max(0, number(value("goal"), 1, 10080) - done);
+    $("left").value = String(Math.min(500, Math.max(1, Math.ceil(left / typical))));
+    report();
+    el(
+      "p",
+      "最近 " + recent.length + " 次自習中位數 " + typical + " 分鐘，建議剩餘 " + (left ? $("left").value : 0) + " 次",
+      out,
+    );
+  });
