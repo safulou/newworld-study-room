@@ -1,0 +1,175 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f4f6f4;
+  color: #163537;
+  font:
+    16px/1.65 system-ui,
+    "Microsoft JhengHei",
+    sans-serif;
+}
+main {
+  max-width: 1080px;
+  margin: auto;
+  padding: 4vw 4vw 60px;
+}
+header {
+  border-top: 5px solid #196658;
+  padding: 22px 0;
+}
+small,
+summary {
+  color: #35655f;
+  font-weight: 650;
+}
+h1 {
+  font-size: clamp(28px, 5vw, 46px);
+  letter-spacing: 0.04em;
+  margin: 6px 0;
+  line-height: 1.35;
+}
+h2 {
+  font-size: 20px;
+  margin: 16px 0 8px;
+}
+p {
+  margin: 6px 0 14px;
+}
+section.bar,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+article,
+.box {
+  background: white;
+  border: 1px solid #d2dfdb;
+  padding: clamp(14px, 3vw, 26px);
+  border-radius: 16px;
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+label {
+  display: block;
+  font-weight: 600;
+  margin: 6px 0;
+}
+input,
+select,
+textarea,
+button,
+.link {
+  max-width: 100%;
+  font: inherit;
+  padding: 9px 13px;
+  border: 1px solid #aabfba;
+  background: white;
+  border-radius: 9px;
+  color: inherit;
+}
+input[type="number"] {
+  width: 110px;
+}
+input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+  accent-color: #136452;
+}
+textarea {
+  width: 100%;
+  display: block;
+  margin-top: 7px;
+  font:
+    15px/1.6 ui-monospace,
+    monospace;
+}
+button,
+.link {
+  background: #106354;
+  color: #fff;
+  font-weight: 650;
+  cursor: pointer;
+  text-decoration: none;
+  border-color: transparent;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.light,
+.link.light {
+  background: #e3f0ec;
+  color: #165e51;
+}
+button:hover {
+  filter: brightness(0.94);
+}
+a {
+  color: #086355;
+}
+#notice {
+  color: #a33d21;
+  font-weight: 600;
+}
+#out {
+  margin-top: 20px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+th,
+td {
+  padding: 10px;
+  border-bottom: 1px solid #dae6e2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+th {
+  background: #ebf2ef;
+  color: #25554d;
+}
+.scroll {
+  overflow: auto;
+}
+td {
+  min-width: 80px;
+}
+strong {
+  color: #125b4f;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+img {
+  max-width: 160px;
+  max-height: 160px;
+}
+@media print {
+  body {
+    background: white;
+  }
+  button,
+  .link,
+  footer,
+  #panel {
+    display: none;
+  }
+  article {
+    break-inside: avoid;
+  }
+  .scroll {
+    overflow: visible;
+  }
+  td {
+    min-width: 0;
+  }
+}

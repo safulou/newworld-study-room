@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>專注週報 · newworld-study-room</title>
+  <link rel="stylesheet" href="./focus.css" />
+  <main>
+    <header>
+      <small>newworld-study-room　 /　個人工具</small>
+      <h1>專注週報</h1>
+      <p>讀取此瀏覽器的自習紀錄，以今天為截止日回顧七天。依本週一至今日的累積時間，安排週日以前的進度。</p>
+    </header>
+    <article id="panel">
+      <label>本週目標（分鐘）<input id="goal" type="number" value="300" /></label
+      ><label>本週還能練習幾次<input id="left" type="number" value="5" /></label><button id="go">重新規劃</button>
+    </article>
+    <div role="alert" id="notice"></div>
+    <div id="out" aria-live="polite"></div>
+    <footer><small>本機處理　·　不會自動傳送資料</small></footer>
+  </main>
+  <script src="./focus.js"></script>
+</html>
