@@ -30,6 +30,7 @@ function need(ok, msg = "請確認輸入格式與欄位") {
   if (!ok) throw Error(msg);
 }
 function reset() {
+  delete out.dataset.fgCount;
   out.replaceChildren();
   $("notice").textContent = "";
 }
@@ -92,6 +93,7 @@ function report() {
     activity,
   );
   const p = box("本週累積 " + week + " 分鐘");
+  out.dataset.fgCount = String(Math.ceil(remain));
   el("p", remain ? "尚需 " + remain + " 分鐘，每次安排 " + Math.ceil(remain / left) + " 分鐘" : "本週目標已達成", p);
   table(box("近七天共 " + total(values) + " 分鐘"), ["日期", "分鐘"], [...days]);
   table(box("近七天時段比較"), ["開始時間", "分鐘"], Object.entries(periods));
@@ -130,4 +132,123 @@ estimate.onclick = () =>
       "最近 " + recent.length + " 次自習中位數 " + typical + " 分鐘，建議剩餘 " + (left ? $("left").value : 0) + " 次",
       out,
     );
-  });
+  }); // Only a count and timestamps leave this tool, after an explicit user action.
+(() => {
+  const project = "newworld-study-room";
+  const output = document.getElementById("out");
+  const card = document.createElement("details");
+  card.id = "fg-reminders";
+  card.className = "box";
+  card.innerHTML = `<summary>本週尚需學習分鐘 · <span id="fg-total">等待分析</span></summary>
+    <p>四大將 EW 可在背景讀取摘要。只分享專案代號、數量與時間。請使用專用本機資料夾。連接只在本頁有效，不會重新抓取原始資料。</p>
+    <label>提醒時間 <select id="fg-delay"><option value="0">立即</option><option value="15">15 分鐘後</option><option value="60">1 小時後</option><option value="1440">明天此時</option></select></label>
+    <button type="button" id="fg-export">下載提醒摘要</button>
+    <button type="button" id="fg-link">連接提醒資料夾</button>
+    <button type="button" id="fg-stop" disabled>停止同步並解除</button>
+    <p role="status" id="fg-status">未連接。也可以下載摘要放入 EW 指定的資料夾，7 天後失效。</p>`;
+  output.before(card);
+  const field = (id) => card.querySelector("#fg-" + id);
+  const status = (text) => {
+    field("status").textContent = text;
+  };
+  let folder, filename, last, timer;
+  let writes = Promise.resolve();
+  function count() {
+    const raw = output.dataset.fgCount;
+    return raw && /^\d{1,6}$/.test(raw) ? Number(raw) : null;
+  }
+  function record(n) {
+    const at = Date.now();
+    return JSON.stringify({
+      version: 1,
+      project,
+      count: n,
+      at,
+      due: at + (n ? Number(field("delay").value) * 60000 : 0),
+    });
+  }
+  function publish(n, closing = false) {
+    const dest = folder,
+      key = filename,
+      body = record(n);
+    writes = writes
+      .then(async () => {
+        const file = await dest.getFileHandle(key, { create: true });
+        const stream = await file.createWritable();
+        try {
+          await stream.write(body);
+          await stream.close();
+        } catch (err) {
+          await stream.abort().catch(() => {});
+          throw err;
+        }
+        if (dest === folder)
+          status(closing ? "已解除並停止同步" : "已更新本機摘要 · " + new Date().toLocaleTimeString());
+      })
+      .catch(() => {
+        if (dest === folder) {
+          last = undefined;
+          status(closing ? "未能解除舊摘要，請手動移除 " + key : "無法寫入。請確認資料夾權限，或停止後重新連接。");
+        }
+      });
+    return writes;
+  }
+  function refresh() {
+    const n = count();
+    field("total").textContent = n === null ? "等待分析" : String(n);
+    field("export").disabled = n === null;
+    field("link").disabled = !!folder || n === null;
+    clearTimeout(timer);
+    if (!folder || n === null || n === last) return;
+    timer = setTimeout(() => {
+      if (folder && count() === n) {
+        last = n;
+        publish(n);
+      }
+    }, 200);
+  }
+  field("export").onclick = () => {
+    if (count() === null) return;
+    const link = document.createElement("a");
+    link.download = "fg-" + project + ".json";
+    link.href = URL.createObjectURL(new Blob([record(count())], { type: "application/json" }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 3000);
+  };
+  field("link").onclick = async () => {
+    if (!window.showDirectoryPicker) return status("此瀏覽器請使用下載提醒摘要。");
+    try {
+      const dest = await window.showDirectoryPicker({ mode: "readwrite" });
+      if (folder) return;
+      filename = "fg-" + project + "-" + crypto.getRandomValues(new Uint32Array(2)).join("") + ".json";
+      folder = dest;
+      field("stop").disabled = false;
+      last = undefined;
+      refresh();
+    } catch (err) {
+      if (err.name !== "AbortError") status("無法連接，請改用下載。");
+    }
+  };
+  field("stop").onclick = async () => {
+    field("stop").disabled = true;
+    clearTimeout(timer);
+    const done = publish(0, true);
+    last = null;
+    field("delay").disabled = true;
+    observer.disconnect();
+    await done;
+    folder = null;
+    field("delay").disabled = false;
+    observe();
+  };
+  field("delay").onchange = () => {
+    last = undefined;
+    refresh();
+  };
+  const observer = new MutationObserver(refresh);
+  function observe() {
+    observer.observe(output, { attributes: true, attributeFilter: ["data-fg-count"] });
+    refresh();
+  }
+  observe();
+})();
