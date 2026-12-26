@@ -132,7 +132,7 @@ estimate.onclick = () =>
       "最近 " + recent.length + " 次自習中位數 " + typical + " 分鐘，建議剩餘 " + (left ? $("left").value : 0) + " 次",
       out,
     );
-  }); // Only a count and timestamps leave this tool, after an explicit user action.
+  }); // The optional manual export contains counts and timestamps only.
 (() => {
   const project = "newworld-study-room";
   const output = document.getElementById("out");
@@ -140,12 +140,12 @@ estimate.onclick = () =>
   card.id = "fg-reminders";
   card.className = "box";
   card.innerHTML = `<summary>本週尚需學習分鐘 · <span id="fg-total">等待分析</span></summary>
-    <p>四大將 EW 可在背景讀取摘要。只分享專案代號、數量與時間。請使用專用本機資料夾。連接只在本頁有效，不會重新抓取原始資料。</p>
+    <p>本機 EW 會自動同步代號、數量與時間。選擇資料夾或下載是備用方式。</p>
     <label>提醒時間 <select id="fg-delay"><option value="0">立即</option><option value="15">15 分鐘後</option><option value="60">1 小時後</option><option value="1440">明天此時</option></select></label>
     <button type="button" id="fg-export">下載提醒摘要</button>
     <button type="button" id="fg-link">連接提醒資料夾</button>
     <button type="button" id="fg-stop" disabled>停止同步並解除</button>
-    <p role="status" id="fg-status">未連接。也可以下載摘要放入 EW 指定的資料夾，7 天後失效。</p>`;
+    <p role="status" id="fg-status">手動備援可下載摘要或選擇專用資料夾，7 天後失效。</p>`;
   output.before(card);
   const field = (id) => card.querySelector("#fg-" + id);
   const status = (text) => {
@@ -251,4 +251,137 @@ estimate.onclick = () =>
     refresh();
   }
   observe();
+})();
+// EW only receives counts from installed tools. Public sites never contact localhost.
+(() => {
+  const project = "newworld-study-room";
+  const card = document.getElementById("fg-reminders");
+  const result = document.getElementById("out");
+  const delay = document.getElementById("fg-delay");
+  const message = document.createElement("p");
+  message.id = "ew-state";
+  message.setAttribute("role", "status");
+  const pause = document.createElement("button");
+  pause.id = "ew-pause";
+  pause.type = "button";
+  card.querySelector("summary").after(message, pause);
+  const localFile = location.protocol === "file:" && /^\/[a-z]:\/code\//i.test(location.pathname);
+  const localWeb = /^https?:$/.test(location.protocol) && ["127.0.0.1", "localhost"].includes(location.hostname);
+  if (!localFile && !localWeb) {
+    message.textContent = "本機 EW 專用自動同步。此頁仍可使用目錄或下載。";
+    pause.hidden = true;
+    return;
+  }
+  const storageKey = "ew5:" + project;
+  let stopped = false,
+    demo = false,
+    pending,
+    sent,
+    running = false,
+    timer,
+    key = "";
+  try {
+    stopped = localStorage.getItem(storageKey) === "paused";
+  } catch {}
+  function state(label) {
+    message.textContent = label;
+  }
+  function render() {
+    pause.textContent = stopped ? "恢復自動同步" : "暫停自動同步";
+    state(stopped ? "已暫停，原摘要保留" : "EW 待命，結果變更時自動更新");
+  }
+  render();
+  if (localFile) {
+    const boot = document.createElement("script");
+    boot.src = location.pathname.slice(0, 8) + "/.local-private/ew/session.js";
+    boot.onload = () => {
+      key = window.fgEWKey || "";
+      flush();
+    };
+    boot.onerror = () => state("EW 尚未啟動，可使用手動摘要");
+    document.head.append(boot);
+  }
+  async function flush() {
+    if (stopped || demo || running || !pending || (localFile && !key)) return;
+    const entry = pending;
+    running = true;
+    const ctl = new AbortController();
+    const timeout = setTimeout(() => ctl.abort(), 4000);
+    try {
+      const resp = await fetch("http://127.0.0.1:17862/ew", {
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        headers: { "Content-Type": "application/json", "X-EW": key || "local-web" },
+        body: JSON.stringify(entry),
+        signal: ctl.signal,
+        keepalive: true,
+      });
+      if (!resp.ok) throw Error();
+      sent = entry;
+      if (pending === entry) pending = null;
+      if (!stopped && !demo) state("EW 已同步 · " + new Date().toLocaleTimeString());
+    } catch {
+      if (!stopped && !demo) state("EW 離線，背景將重試最新結果");
+    } finally {
+      running = false;
+      clearTimeout(timeout);
+      if (pending && pending !== entry) flush();
+    }
+  }
+  function changed(force = false) {
+    if (stopped || demo) return;
+    const raw = result.dataset.fgCount;
+    if (!/^\d{1,6}$/.test(raw || "")) return;
+    const count = Number(raw);
+    if (!force && (pending || sent)?.count === count) return;
+    const at = Date.now();
+    pending = { version: 1, project, count, at, due: at + (count ? +delay.value * 60000 : 0) };
+    clearTimeout(timer);
+    timer = setTimeout(flush, 250);
+  }
+  pause.onclick = () => {
+    stopped = !stopped;
+    try {
+      localStorage.setItem(storageKey, stopped ? "paused" : "on");
+    } catch {}
+    pending = null;
+    render();
+    if (!stopped) changed(true);
+  };
+  document.getElementById("example")?.addEventListener(
+    "click",
+    () => {
+      demo = true;
+      pending = null;
+      state("範例結果不會自動傳送");
+    },
+    true,
+  );
+  for (const id of ["input", "file", "clear"]) {
+    document.getElementById(id)?.addEventListener(
+      id === "clear" ? "click" : id === "file" ? "change" : "input",
+      () => {
+        demo = false;
+        pending = null;
+        sent = null;
+        render();
+      },
+      true,
+    );
+  }
+  document.getElementById("fg-stop").addEventListener(
+    "click",
+    () => {
+      if (!stopped) pause.click();
+    },
+    true,
+  );
+  delay.addEventListener("change", () => changed(true));
+  new MutationObserver(() => changed()).observe(result, { attributes: true, attributeFilter: ["data-fg-count"] });
+  window.addEventListener("online", flush);
+  window.addEventListener("pagehide", flush);
+  setInterval(flush, 30000);
+  changed();
 })();
