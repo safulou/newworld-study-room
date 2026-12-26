@@ -139,7 +139,7 @@ estimate.onclick = () =>
   const card = document.createElement("details");
   card.id = "fg-reminders";
   card.className = "box";
-  card.innerHTML = `<summary>本週尚需學習分鐘 · <span id="fg-total">等待分析</span></summary>
+  card.innerHTML = `<summary>本週尚需學習分鐘 · <span id="fg-total">等待分析</span></summary><p class="ew-source">四大將 EW 每 15 分鐘背景檢查「離線圖示缺漏」。關頁後仍運作，暫停同步只影響網頁回報。 可另由 EW/inputs/newworld-study-room.json 提供本週目標與已讀分鐘 [目標,已讀]。</p>
     <p>本機 EW 會自動同步代號、數量與時間。選擇資料夾或下載是備用方式。</p>
     <label>提醒時間 <select id="fg-delay"><option value="0">立即</option><option value="15">15 分鐘後</option><option value="60">1 小時後</option><option value="1440">明天此時</option></select></label>
     <button type="button" id="fg-export">下載提醒摘要</button>
@@ -300,6 +300,39 @@ estimate.onclick = () =>
     };
     boot.onerror = () => state("EW 尚未啟動，可使用手動摘要");
     document.head.append(boot);
+  }
+  if (localFile) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.id = "ew-recheck";
+    retry.textContent = "立即重查本機來源";
+    pause.after(retry);
+    retry.onclick = async () => {
+      if (!key) return state("請先啟動 EW 並重新開啟本頁");
+      retry.disabled = true;
+      try {
+        const response = await fetch("http://127.0.0.1:17862/ew", {
+          method: "POST",
+          credentials: "omit",
+          redirect: "error",
+          referrerPolicy: "no-referrer",
+          signal: AbortSignal.timeout(5000),
+          headers: { "Content-Type": "application/json", "X-EW": key },
+          body: JSON.stringify({ refresh: project }),
+        });
+        state(
+          response.status === 202
+            ? "已排入背景重查，可關頁並由系統匣查看摘要"
+            : response.status === 429
+              ? "一分鐘內已排程，請稍後查看摘要"
+              : "本機 EW 版本需要更新",
+        );
+      } catch {
+        state("無法排入重查，請確認 EW 已啟動");
+      } finally {
+        retry.disabled = false;
+      }
+    };
   }
   async function flush() {
     if (stopped || demo || running || !pending || (localFile && !key)) return;
