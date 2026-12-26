@@ -94,6 +94,10 @@ function report() {
   );
   const p = box("本週累積 " + week + " 分鐘");
   out.dataset.fgCount = String(Math.ceil(remain));
+  out.ewWork = {
+    count: out.dataset.fgCount,
+    values: [goal, [...days].map(([day, value]) => [Date.parse(day + "T00:00:00Z") / 86400000, value])],
+  };
   el("p", remain ? "尚需 " + remain + " 分鐘，每次安排 " + Math.ceil(remain / left) + " 分鐘" : "本週目標已達成", p);
   table(box("近七天共 " + total(values) + " 分鐘"), ["日期", "分鐘"], [...days]);
   table(box("近七天時段比較"), ["開始時間", "分鐘"], Object.entries(periods));
@@ -139,7 +143,7 @@ estimate.onclick = () =>
   const card = document.createElement("details");
   card.id = "fg-reminders";
   card.className = "box";
-  card.innerHTML = `<summary>本週尚需學習分鐘 · <span id="fg-total">等待分析</span></summary><p class="ew-source">四大將 EW 每 15 分鐘背景檢查「離線圖示缺漏」。關頁後仍運作，暫停同步只影響網頁回報。 可另由 EW/inputs/newworld-study-room.json 提供本週目標與已讀分鐘 [目標,已讀]。</p>
+  card.innerHTML = `<summary>本週尚需學習分鐘 · <span id="fg-total">等待分析</span></summary><p class="ew-source">自動儲存本機分析所需的數字與勾選狀態。關頁後每 15 分鐘重算，工作資料有效七天。暫停後不再送出新資料。</p>
     <p>本機 EW 會自動同步代號、數量與時間。選擇資料夾或下載是備用方式。</p>
     <label>提醒時間 <select id="fg-delay"><option value="0">立即</option><option value="15">15 分鐘後</option><option value="60">1 小時後</option><option value="1440">明天此時</option></select></label>
     <button type="button" id="fg-export">下載提醒摘要</button>
@@ -349,12 +353,18 @@ estimate.onclick = () =>
         headers: { "Content-Type": "application/json", "X-EW": key || "local-web" },
         body: JSON.stringify(entry),
         signal: ctl.signal,
-        keepalive: true,
+        keepalive: JSON.stringify(entry).length < 60000,
       });
+      if (resp.status === 400 || resp.status === 413) {
+        if (pending === entry) pending = null;
+        state("資料太大或格式不符，未覆蓋上次工作");
+        return;
+      }
       if (!resp.ok) throw Error();
       sent = entry;
       if (pending === entry) pending = null;
-      if (!stopped && !demo) state("EW 已同步 · " + new Date().toLocaleTimeString());
+      if (!stopped && !demo)
+        state((entry.work ? "EW 已同步工作資料 · " : "EW 已同步摘要 · ") + new Date().toLocaleTimeString());
     } catch {
       if (!stopped && !demo) state("EW 離線，背景將重試最新結果");
     } finally {
@@ -368,12 +378,15 @@ estimate.onclick = () =>
     const raw = result.dataset.fgCount;
     if (!/^\d{1,6}$/.test(raw || "")) return;
     const count = Number(raw);
-    if (!force && (pending || sent)?.count === count) return;
+    const work = result.ewWork?.count === raw ? result.ewWork.values : undefined;
+    const previous = pending || sent;
+    if (!force && previous?.count === count && JSON.stringify(previous.work) === JSON.stringify(work)) return;
     const at = Date.now();
-    pending = { version: 1, project, count, at, due: at + (count ? +delay.value * 60000 : 0) };
+    pending = { version: 1, project, count, at, due: at + (count ? +delay.value * 60000 : 0), work };
     clearTimeout(timer);
-    timer = setTimeout(flush, 250);
+    timer = setTimeout(flush, 120);
   }
+
   pause.onclick = () => {
     stopped = !stopped;
     try {
